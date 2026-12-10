@@ -614,6 +614,46 @@ router.get('/directory', asyncHandler(async (req, res) => {
   return res.json(directory.map((entry) => ({ ...entry, avatarUrl: 'avatarUrl' in entry ? (entry.avatarUrl ?? null) : null })));
 }));
 
+router.get('/search', asyncHandler(async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+  const requestedOffset = typeof req.query.offset === 'string' ? Number(req.query.offset) : 0;
+  const offset = Number.isSafeInteger(requestedOffset) ? Math.min(5000, Math.max(0, requestedOffset)) : 0;
+  if (query.length < 2) return res.status(400).json({ error: 'Digite pelo menos 2 caracteres para pesquisar.' });
+  const support = await getCommunicationSchemaSupport();
+  const escaped = query.replace(/[\\%_]/g, '\\$&');
+  const pattern = `%${escaped}%`;
+  const groupHistory = support.groupMembersHistoryClearedAt ? 'AND (gm.history_cleared_at IS NULL OR m.created_at > gm.history_cleared_at)' : '';
+  const directHistory = support.directMembersHistoryClearedAt ? 'AND (mine.history_cleared_at IS NULL OR m.created_at > mine.history_cleared_at)' : '';
+  const groupDeleted = support.groupMessages.deletedAt ? 'AND m.deleted_at IS NULL' : '';
+  const directDeleted = support.directMessages.deletedAt ? 'AND m.deleted_at IS NULL' : '';
+  const pool = createPool();
+  const { rows } = await withDbRetry(() => pool.query(`
+    SELECT * FROM (
+      SELECT 'group'::text AS "sourceKind", m.id AS "messageId", g.id AS "conversationId",
+        g.name AS "conversationName", g.sector AS "conversationSubtitle", m.author_name AS "authorName",
+        m.body, m.created_at AS "createdAt"
+      FROM communication_messages m
+      INNER JOIN communication_groups g ON g.id = m.group_id
+      INNER JOIN communication_group_members gm ON gm.group_id = g.id AND gm.user_id = $1
+      WHERE m.body ILIKE $2 ESCAPE '\\' ${groupDeleted} ${groupHistory}
+      UNION ALL
+      SELECT 'direct'::text AS "sourceKind", m.id AS "messageId", c.id AS "conversationId",
+        peer.name AS "conversationName", peer.department AS "conversationSubtitle", m.author_name AS "authorName",
+        m.body, m.created_at AS "createdAt"
+      FROM communication_direct_messages m
+      INNER JOIN communication_direct_conversations c ON c.id = m.conversation_id
+      INNER JOIN communication_direct_members mine ON mine.conversation_id = c.id AND mine.user_id = $1
+      INNER JOIN communication_direct_members other ON other.conversation_id = c.id AND other.user_id <> $1
+      INNER JOIN users peer ON peer.id = other.user_id
+      WHERE m.body ILIKE $2 ESCAPE '\\' ${directDeleted} ${directHistory}
+    ) matches
+    ORDER BY "createdAt" DESC, "messageId" DESC
+    LIMIT 21 OFFSET $3
+  `, [req.user!.userId, pattern, offset]));
+  const hasMore = rows.length > 20;
+  return res.json({ items: rows.slice(0, 20), hasMore, nextOffset: hasMore ? offset + 20 : null });
+}));
+
 router.get('/direct', asyncHandler(async (req, res) => {
   const support = await getCommunicationSchemaSupport();
   const payload = await withDbRetry(async () => {

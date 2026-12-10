@@ -55,6 +55,7 @@ type DirectConversation = {
   lastMessage: LastMessageSummary | null;
   unreadCount: number;
 };
+type GlobalMessageSearchResult = { sourceKind: 'group' | 'direct'; messageId: number; conversationId: number; conversationName: string; conversationSubtitle: string | null; authorName: string; body: string; createdAt: string };
 
 const formatMessageTime = (date: string) => new Date(date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const mergeMessages = (current: Message[], incoming: Message[]) => {
@@ -159,6 +160,12 @@ export const CommunicationsView: React.FC<{
   const [groupMembers, setGroupMembers] = useState<DirectoryUser[]>([]);
   const [profileUser, setProfileUser] = useState<DirectoryUser | null>(null);
   const [search, setSearch] = useState('');
+  const [globalSearchActive, setGlobalSearchActive] = useState(false);
+  const [globalSearchQuery, setGlobalSearchQuery] = useState('');
+  const [globalSearchResults, setGlobalSearchResults] = useState<GlobalMessageSearchResult[]>([]);
+  const [globalSearchLoading, setGlobalSearchLoading] = useState(false);
+  const [globalSearchError, setGlobalSearchError] = useState('');
+  const [globalSearchNextOffset, setGlobalSearchNextOffset] = useState<number | null>(null);
   const [userSearch, setUserSearch] = useState('');
   const [section, setSection] = useState<'conversations' | 'groups' | 'occurrences'>('conversations');
   const [occurrences, setOccurrences] = useState<any[]>([]);
@@ -175,6 +182,9 @@ export const CommunicationsView: React.FC<{
   const messageListRef = useRef<HTMLDivElement>(null);
   const pendingLatestScrollRef = useRef<string | null>(null);
   const searchRequestRef = useRef(0);
+  const globalSearchRequestRef = useRef(0);
+  const pendingGlobalSearchMessageRef = useRef<number | null>(null);
+  const pendingGlobalSearchAnchorRef = useRef<{ key: string; beforeId: number } | null>(null);
   const loadingOlderRef = useRef(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasOlderMessages, setHasOlderMessages] = useState(true);
@@ -406,7 +416,12 @@ export const CommunicationsView: React.FC<{
   };
 
   useEffect(() => { setMessageDetails(null); setConversationInfoOpen(false); setProfileUser(null); }, [selectedGroupId, selectedDirectId]);
-  useEffect(() => { setConversationSearchQuery(''); }, [selectedDirectId, selectedGroupId]);
+  useEffect(() => {
+    const pending = pendingGlobalSearchAnchorRef.current;
+    const activeKey = selectedGroupId !== null ? `group:${selectedGroupId}` : selectedDirectId !== null ? `direct:${selectedDirectId}` : null;
+    if (pending && pending.key === activeKey) setConversationSearchQuery(globalSearchQuery);
+    else setConversationSearchQuery('');
+  }, [selectedDirectId, selectedGroupId, globalSearchQuery]);
   useEffect(() => {
     const query = conversationSearchQuery.trim();
     const conversationKey = selectedGroupId !== null ? `group:${selectedGroupId}` : selectedDirectId !== null ? `direct:${selectedDirectId}` : null;
@@ -423,9 +438,12 @@ export const CommunicationsView: React.FC<{
     setSearchLoading(true);
     setHasOlderSearchResults(false);
     const timer = window.setTimeout(() => {
+      const anchor = pendingGlobalSearchAnchorRef.current;
+      const beforeId = anchor?.key === conversationKey ? anchor.beforeId : undefined;
+      if (beforeId !== undefined) pendingGlobalSearchAnchorRef.current = null;
       const search = selectedGroupId !== null
-        ? api.searchCommunicationGroupMessages(selectedGroupId, query)
-        : api.searchCommunicationDirectMessages(selectedDirectId!, query);
+        ? api.searchCommunicationGroupMessages(selectedGroupId, query, beforeId)
+        : api.searchCommunicationDirectMessages(selectedDirectId!, query, beforeId);
       void search.then(result => {
         if (requestId !== searchRequestRef.current || activeConversationRef.current !== conversationKey) return;
         setSearchResults(Array.isArray(result.items) ? result.items : []);
@@ -1623,6 +1641,49 @@ export const CommunicationsView: React.FC<{
     }, 2600);
   }, []);
 
+  useEffect(() => {
+    const pendingId = pendingGlobalSearchMessageRef.current;
+    if (pendingId === null || !displayedMessages.some((message) => message.id === pendingId)) return;
+    pendingGlobalSearchMessageRef.current = null;
+    locateMessageInChat(pendingId);
+  }, [displayedMessages, locateMessageInChat]);
+
+  const runGlobalMessageSearch = async (loadMore = false) => {
+    const query = loadMore ? globalSearchQuery : search.trim();
+    if (query.length < 2 || globalSearchLoading) return;
+    const offset = loadMore ? globalSearchNextOffset : 0;
+    if (loadMore && offset === null) return;
+    const requestId = ++globalSearchRequestRef.current;
+    setGlobalSearchActive(true);
+    setGlobalSearchQuery(query);
+    setGlobalSearchError('');
+    setGlobalSearchLoading(true);
+    if (!loadMore) setGlobalSearchResults([]);
+    try {
+      if (localPreview) {
+        await waitForPreview(180);
+        const sample = [
+          ...previewConversationMessages('group:1', currentUser).map((message) => ({ sourceKind: 'group' as const, messageId: message.id, conversationId: 1, conversationName: 'Comunicação da Produção', conversationSubtitle: 'Sinalização', authorName: message.authorName, body: message.body, createdAt: message.createdAt })),
+          ...previewConversationMessages('direct:11', currentUser).map((message) => ({ sourceKind: 'direct' as const, messageId: message.id, conversationId: 11, conversationName: 'Marcos Oliveira', conversationSubtitle: 'Sinalização', authorName: message.authorName, body: message.body, createdAt: message.createdAt })),
+        ].filter((item) => `${item.body} ${item.authorName} ${item.conversationName}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+        if (requestId === globalSearchRequestRef.current) {
+          setGlobalSearchResults((previous) => loadMore ? [...previous, ...sample.slice(offset || 0, (offset || 0) + 20)] : sample.slice(0, 20));
+          setGlobalSearchNextOffset(null);
+        }
+        return;
+      }
+      const page = await api.searchCommunicationMessages(query, offset || 0);
+      if (requestId === globalSearchRequestRef.current) {
+        setGlobalSearchResults((previous) => loadMore ? [...previous, ...page.items] : page.items);
+        setGlobalSearchNextOffset(page.nextOffset);
+      }
+    } catch (e: any) {
+      if (requestId === globalSearchRequestRef.current) setGlobalSearchError(e?.message || 'Não foi possível pesquisar as mensagens.');
+    } finally {
+      if (requestId === globalSearchRequestRef.current) setGlobalSearchLoading(false);
+    }
+  };
+
   const loadLightboxImageUrl = useCallback(async (messageId: number) => {
     const match = displayedMessages.find((item) => item.id === messageId) || messagesRef.current.find((item) => item.id === messageId);
     if (match?.imagePreviewUrl) return match.imagePreviewUrl;
@@ -1723,11 +1784,47 @@ export const CommunicationsView: React.FC<{
             {section === 'groups' && canCreateGroups && <button type="button" onClick={() => void openCreateGroup()} title="Criar grupo" aria-label="Criar grupo" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFAA00] text-[#151C25] transition hover:bg-amber-300 md:hidden"><Plus size={18}/></button>}
             {section === 'occurrences' && canCreateOccurrences && <button type="button" onClick={() => setConvertTarget({ initialText: '' })} title={translateText('Nova ocorrência')} aria-label={translateText('Nova ocorrência')} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFAA00] text-[#151C25] transition hover:bg-amber-300 md:hidden"><Plus size={18}/></button>}
           </div>
+          {section === 'conversations' && search.trim().length >= 2 && <button type="button" onClick={() => void runGlobalMessageSearch()} className="mt-2 flex min-h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-semibold text-[#76530B] transition hover:bg-[#FFF4D6]"><Search size={14}/>{translateText('Pesquisar mensagens em todas as conversas')}</button>}
         </div>
         <div data-theme-communications-list className="flex-1 overflow-y-auto">
           {listsLoading && !groups.length && !directs.length && section !== 'occurrences' ? <LoadingState compact label={translateText('Carregando conversas e grupos…')} /> : listsError && !groups.length && !directs.length && section !== 'occurrences' ? <DataUnavailableState compact title="Conversas indisponíveis" description="Não foi possível carregar suas conversas e grupos. Confira a conexão com o sistema e tente novamente." onRetry={() => void retryLists()} retrying={listsLoading} /> : <>
           {listsError && section !== 'occurrences' && <div role="status" className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/80 px-4 py-2 text-[11px] text-amber-900"><span>Sem atualização no momento. Mostrando conversas carregadas anteriormente.</span><button type="button" onClick={() => void retryLists()} className="shrink-0 font-semibold underline underline-offset-2">Tentar novamente</button></div>}
-          {section === 'occurrences' ? (
+          {globalSearchActive ? (
+            <div className="flex min-h-full flex-col">
+              <div className="sticky top-0 z-10 border-b border-[#E7ECF1] bg-white px-4 py-3">
+                <div className="flex items-center justify-between gap-2"><div className="min-w-0"><b className="block text-sm text-[#263548]">{translateText('Resultados das mensagens')}</b><small className="block truncate text-xs text-slate-500">{globalSearchQuery}</small></div><button type="button" onClick={() => { setGlobalSearchActive(false); setGlobalSearchError(''); }} aria-label={translateText('Fechar busca')} className="rounded-lg p-2 text-slate-500 hover:bg-[#F1F4F7]"><X size={17}/></button></div>
+              </div>
+              {globalSearchError && <p role="alert" className="px-4 py-2 text-xs text-rose-700">{globalSearchError}</p>}
+              {globalSearchLoading && !globalSearchResults.length && <LoadingState compact label={translateText('Pesquisando mensagens…')} />}
+              {!globalSearchLoading && !globalSearchError && !globalSearchResults.length && <p className="p-5 text-center text-xs text-slate-500">{translateText('Nenhuma mensagem encontrada.')}</p>}
+              <div className="divide-y divide-[#E7ECF1]">
+                {globalSearchResults.map((item) => <button key={`${item.sourceKind}:${item.conversationId}:${item.messageId}`} type="button" onClick={() => {
+                  const key = `${item.sourceKind}:${item.conversationId}`;
+                  pendingGlobalSearchAnchorRef.current = { key, beforeId: item.messageId + 1 };
+                  pendingGlobalSearchMessageRef.current = item.messageId;
+                  setGlobalSearchActive(false);
+                  setSearch('');
+                  setSection('conversations');
+                  setAssistantActive(false);
+                  setSelectedOccurrenceId(null);
+                  setSelectedGroupId(item.sourceKind === 'group' ? item.conversationId : null);
+                  setSelectedDirectId(item.sourceKind === 'direct' ? item.conversationId : null);
+                  setDraftRecipient(null);
+                  setPendingImageFiles(null);
+                  setReplyingTo(null);
+                  hydrateConversationSelection(key);
+                  if (!localPreview) {
+                    if (item.sourceKind === 'group') void api.markCommunicationGroupRead(item.conversationId).then(loadGroups).catch(() => undefined);
+                    else void api.markCommunicationDirectRead(item.conversationId).then(loadDirects).catch(() => undefined);
+                  }
+                }} className="flex w-full gap-3 px-4 py-3 text-left transition hover:bg-[#F7F9FC]">
+                  <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#263548] text-[#FFAA00]">{item.sourceKind === 'group' ? <Users size={16}/> : <MessageCircle size={16}/>}</span>
+                  <span className="min-w-0 flex-1"><span className="flex items-center justify-between gap-2"><b className="truncate text-xs text-[#263548]">{item.conversationName}</b><time className="shrink-0 text-[10px] text-slate-400">{formatMessageTime(item.createdAt)}</time></span><small className="block truncate text-[10px] text-slate-500">{item.sourceKind === 'group' ? translateText('Grupo') : translateText('Conversa direta')}{item.conversationSubtitle ? ` · ${item.conversationSubtitle}` : ''} · {item.authorName}</small><span className="mt-1 block line-clamp-2 text-xs leading-5 text-slate-600">{item.body}</span></span>
+                </button>)}
+              </div>
+              {globalSearchNextOffset !== null && <button type="button" disabled={globalSearchLoading} onClick={() => void runGlobalMessageSearch(true)} className="m-3 min-h-9 rounded-lg border border-[#DCE3EB] px-3 text-xs font-semibold text-[#263548] hover:bg-[#F1F4F7] disabled:opacity-50">{globalSearchLoading ? translateText('Carregando…') : translateText('Carregar mais')}</button>}
+            </div>
+          ) : section === 'occurrences' ? (
             visibleOccurrences.length ? (
               visibleOccurrences.map((occ) => {
                 const sla = computeSlaDisplay(occ, Date.now());

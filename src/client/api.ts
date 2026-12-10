@@ -808,6 +808,10 @@ class ApiService {
 
   public getCommunicationDirectory() { return this.request<Array<{ id: number; name: string; department: string | null; role?: string; avatarUrl?: string | null }>>('/communications/directory'); }
   public getCommunicationDirectConversations() { return this.request<any[]>('/communications/direct'); }
+  public searchCommunicationMessages(query: string, offset = 0) {
+    const params = new URLSearchParams({ q: query, offset: String(offset) });
+    return this.request<{ items: Array<{ sourceKind: 'group' | 'direct'; messageId: number; conversationId: number; conversationName: string; conversationSubtitle: string | null; authorName: string; body: string; createdAt: string }>; hasMore: boolean; nextOffset: number | null }>(`/communications/search?${params.toString()}`);
+  }
   private communicationMessagePage(path: string, params?: { beforeId?: number; afterId?: number; changedAfter?: string; limit?: number }) {
     const query = new URLSearchParams();
     Object.entries(params || {}).forEach(([key, value]) => { if (value !== undefined) query.set(key, String(value)); });

@@ -19,6 +19,7 @@
     "db:migrate:drawings": "tsx src/db/migrations/run-drawings-migration.ts",
     "db:migrate:notifications": "tsx src/db/migrations/run-notifications-migration.ts",
     "db:migrate:communications": "tsx src/db/migrations/run-communications-migration.ts",
+    "db:migrate:communications-search": "tsx src/db/migrations/run-communications-search-migration.ts",
     "db:migrate:feedback": "tsx src/db/migrations/run-feedback-migration.ts",
     "db:migrate:protheus-mirrors": "tsx src/db/migrations/run-protheus-mirror-migration.ts",
     "db:migrate:smart-media": "tsx src/db/migrations/run-smart-media-migration.ts",
