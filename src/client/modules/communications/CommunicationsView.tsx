@@ -1531,6 +1531,9 @@ export const CommunicationsView: React.FC<{
     if (sendingMessage) return;
     const messageBody = body.trim();
     if (!messageBody) return;
+    const clientMessageId = typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setSendingMessage(true);
     setError('');
     try {
@@ -1561,7 +1564,7 @@ export const CommunicationsView: React.FC<{
       if (selectedGroupId !== null) {
         const targetKey = `group:${selectedGroupId}`;
         pendingLatestScrollRef.current = targetKey;
-        const created = await api.sendCommunicationMessage(selectedGroupId, messageBody, replyingTo?.id);
+        const created = await api.sendCommunicationMessage(selectedGroupId, messageBody, replyingTo?.id, clientMessageId);
         setBody('');
         setReplyingTo(null);
         const nextMessages = created?.id ? mergeMessages(messagesRef.current, [created]) : await api.getCommunicationMessages(selectedGroupId);
@@ -1572,7 +1575,7 @@ export const CommunicationsView: React.FC<{
       } else if (selectedDirectId !== null) {
         const targetKey = `direct:${selectedDirectId}`;
         pendingLatestScrollRef.current = targetKey;
-        const created = await api.sendCommunicationDirectMessage(selectedDirectId, messageBody, replyingTo?.id);
+        const created = await api.sendCommunicationDirectMessage(selectedDirectId, messageBody, replyingTo?.id, clientMessageId);
         setBody('');
         setReplyingTo(null);
         const nextMessages = created?.id ? mergeMessages(messagesRef.current, [created]) : await api.getCommunicationDirectMessages(selectedDirectId);
@@ -1581,7 +1584,7 @@ export const CommunicationsView: React.FC<{
         saveMessagesToCache(targetKey, nextMessages, hasOlderMessagesRef.current);
         await loadDirects();
       } else if (draftRecipient) {
-        const started = await api.startCommunicationDirectMessage(draftRecipient.id, messageBody);
+        const started = await api.startCommunicationDirectMessage(draftRecipient.id, messageBody, clientMessageId);
         const targetKey = `direct:${started.conversationId}`;
         loadedConversationRef.current = targetKey;
         pendingLatestScrollRef.current = targetKey;

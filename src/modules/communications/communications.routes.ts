@@ -100,6 +100,7 @@ function messageSearchPredicate(body: AnyColumn, authorName: AnyColumn, search: 
 }
 
 type MessageTableCols = {
+  clientMessageId: boolean;
   replyToMessageId: boolean;
   audioStoragePath: boolean;
   audioMimeType: boolean;
@@ -134,6 +135,7 @@ let schemaSupportCache: { value: CommunicationSchemaSupport; expiresAt: number }
 
 function buildMessageTableCols(cols: Set<string>): MessageTableCols {
   return {
+    clientMessageId: cols.has('client_message_id'),
     replyToMessageId: cols.has('reply_to_message_id'),
     audioStoragePath: cols.has('audio_storage_path'),
     audioMimeType: cols.has('audio_mime_type'),
@@ -224,6 +226,7 @@ function directMessageSelectCols(cols: MessageTableCols) {
     conversationId: communicationDirectMessages.conversationId,
     authorUid: communicationDirectMessages.authorUid,
     authorName: communicationDirectMessages.authorName,
+    ...(cols.clientMessageId ? { clientMessageId: communicationDirectMessages.clientMessageId } : {}),
     body: communicationDirectMessages.body,
     createdAt: communicationDirectMessages.createdAt,
     ...(cols.editedAt ? { editedAt: communicationDirectMessages.editedAt } : {}),
@@ -252,6 +255,7 @@ function groupMessageSelectCols(cols: MessageTableCols) {
     groupId: communicationMessages.groupId,
     authorUid: communicationMessages.authorUid,
     authorName: communicationMessages.authorName,
+    ...(cols.clientMessageId ? { clientMessageId: communicationMessages.clientMessageId } : {}),
     body: communicationMessages.body,
     createdAt: communicationMessages.createdAt,
     ...(cols.replyToMessageId ? { replyToMessageId: communicationMessages.replyToMessageId } : {}),
@@ -277,6 +281,7 @@ type DbExecutor = Pick<typeof db, 'execute'>;
 
 type MessageInsertFields = {
   body: string;
+  clientMessageId?: string | null;
   authorUid: string;
   authorName: string;
   replyToMessageId?: number | null;
@@ -299,6 +304,7 @@ type InsertedMessageRow = {
   authorUid: string;
   authorName: string;
   body: string;
+  clientMessageId?: string | null;
   createdAt: Date;
   replyToMessageId?: number | null;
   audioStoragePath?: string | null;
@@ -327,6 +333,7 @@ function messageReturningSql(cols: MessageTableCols, parentAliasSql: string): SQ
     sql.raw('body'),
     sql.raw('created_at AS "createdAt"'),
   ];
+  if (cols.clientMessageId) parts.push(sql.raw('client_message_id AS "clientMessageId"'));
   if (cols.replyToMessageId) parts.push(sql.raw('reply_to_message_id AS "replyToMessageId"'));
   if (cols.audioStoragePath) parts.push(sql.raw('audio_storage_path AS "audioStoragePath"'));
   if (cols.audioMimeType) parts.push(sql.raw('audio_mime_type AS "audioMimeType"'));
@@ -367,6 +374,10 @@ async function insertMessageRow(
     sql`${fields.authorUid}`,
     sql`${fields.authorName}`,
   ];
+  if (cols.clientMessageId && fields.clientMessageId) {
+    columnNames.push(sql.raw('client_message_id'));
+    columnValues.push(sql`${fields.clientMessageId}`);
+  }
   if (cols.replyToMessageId && fields.replyToMessageId !== undefined) {
     columnNames.push(sql.raw('reply_to_message_id'));
     columnValues.push(sql`${fields.replyToMessageId}`);
@@ -639,6 +650,39 @@ async function isDirectMember(conversationId: number, userId: number) {
   return Boolean(member);
 }
 
+function normalizedClientMessageId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim();
+  return normalized.length >= 8 && normalized.length <= 100 ? normalized : null;
+}
+
+async function findExistingMessage(
+  kind: 'group' | 'direct',
+  parentId: number,
+  authorUid: string,
+  clientMessageId: string | null,
+  support: CommunicationSchemaSupport,
+) {
+  if (!clientMessageId) return null;
+  if (kind === 'group' && support.groupMessages.clientMessageId) {
+    const [message] = await db.select(groupMessageSelectCols(support.groupMessages)).from(communicationMessages).where(and(
+      eq(communicationMessages.groupId, parentId),
+      eq(communicationMessages.authorUid, authorUid),
+      eq(communicationMessages.clientMessageId, clientMessageId),
+    )).limit(1);
+    return message ? publicMessage(message) : null;
+  }
+  if (kind === 'direct' && support.directMessages.clientMessageId) {
+    const [message] = await db.select(directMessageSelectCols(support.directMessages)).from(communicationDirectMessages).where(and(
+      eq(communicationDirectMessages.conversationId, parentId),
+      eq(communicationDirectMessages.authorUid, authorUid),
+      eq(communicationDirectMessages.clientMessageId, clientMessageId),
+    )).limit(1);
+    return message ? publicMessage(message) : null;
+  }
+  return null;
+}
+
 type MessageUserActions = { pinnedId: number | null; favoriteIds: number[] };
 type MessageUserAction = 'pin' | 'favorite';
 const EMPTY_MESSAGE_USER_ACTIONS: MessageUserActions = { pinnedId: null, favoriteIds: [] };
@@ -817,7 +861,7 @@ router.get('/direct', asyncHandler(async (req, res) => {
     const otherByConversation = new Map(others.map((user) => [user.conversationId, user]));
     const latestByConversation = new Map(latestMessages.map((message) => [message.conversationId, message]));
     const unreadByConversation = new Map(unreadRows.map((row) => [row.conversationId, row.unreadCount]));
-    return mine.flatMap((conversation) => {
+    const result = mine.flatMap((conversation) => {
       const other = otherByConversation.get(conversation.id);
       return other ? [{
         conversationId: conversation.id,
@@ -831,6 +875,11 @@ router.get('/direct', asyncHandler(async (req, res) => {
         lastMessage: publicLastMessage(latestByConversation.get(conversation.id)),
         unreadCount: unreadByConversation.get(conversation.id) || 0,
       }] : [];
+    });
+    return result.sort((left, right) => {
+      const leftActivity = left.lastMessage?.createdAt?.getTime?.() ?? left.createdAt.getTime();
+      const rightActivity = right.lastMessage?.createdAt?.getTime?.() ?? right.createdAt.getTime();
+      return rightActivity - leftActivity;
     });
   });
   return res.json(payload);
@@ -1192,9 +1241,10 @@ router.post('/direct/start', requirePermission('communications:write'), allowBod
   return res.status(200).json(result);
 }));
 
-router.post('/direct/messages', requirePermission('communications:write'), allowBodyFields('recipientId', 'body'), asyncHandler(async (req, res) => {
+router.post('/direct/messages', requirePermission('communications:write'), allowBodyFields('recipientId', 'body', 'clientMessageId'), asyncHandler(async (req, res) => {
   const recipientId = Number(req.body.recipientId);
   const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
+  const clientMessageId = normalizedClientMessageId(req.body.clientMessageId);
   if (!Number.isInteger(recipientId) || recipientId < 1 || recipientId === req.user!.userId || !body || body.length > 4000) {
     return res.status(400).json({ error: 'Destinatário ou mensagem inválidos.' });
   }
@@ -1204,6 +1254,14 @@ router.post('/direct/messages', requirePermission('communications:write'), allow
   if (!recipient) return res.status(404).json({ error: 'Usuário ativo não encontrado.' });
   const [lowerId, higherId] = [req.user!.userId, recipientId].sort((left, right) => left - right);
   const directKey = `${lowerId}:${higherId}`;
+  if (clientMessageId && support.directMessages.clientMessageId) {
+    const [conversation] = await db.select({ id: communicationDirectConversations.id }).from(communicationDirectConversations)
+      .where(eq(communicationDirectConversations.directKey, directKey)).limit(1);
+    if (conversation) {
+      const existing = await findExistingMessage('direct', conversation.id, req.user!.uid, clientMessageId, support);
+      if (existing) return res.status(200).json({ conversationId: conversation.id, message: existing });
+    }
+  }
   const result = await db.transaction(async (tx) => {
     const [inserted] = await tx.insert(communicationDirectConversations)
       .values({ directKey, createdByUid: req.user!.uid })
@@ -1221,7 +1279,7 @@ router.post('/direct/messages', requirePermission('communications:write'), allow
       'conversation_id AS "conversationId"',
       conversation.id,
       support.directMessages,
-      { body, authorUid: req.user!.uid, authorName: req.user!.name },
+      { body, clientMessageId, authorUid: req.user!.uid, authorName: req.user!.name },
     );
     return { conversationId: conversation.id, message: publicMessage(message) };
   });
@@ -1229,11 +1287,14 @@ router.post('/direct/messages', requirePermission('communications:write'), allow
   return res.status(201).json(result);
 }));
 
-router.post('/direct/:id/messages', requirePermission('communications:write'), allowBodyFields('body', 'replyToMessageId'), asyncHandler(async (req, res) => {
+router.post('/direct/:id/messages', requirePermission('communications:write'), allowBodyFields('body', 'replyToMessageId', 'clientMessageId'), asyncHandler(async (req, res) => {
   const id = Number(req.params.id), body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
   if (!Number.isInteger(id) || id < 1 || !body || body.length > 4000) return res.status(400).json({ error: 'Mensagem ou conversa inválida.' });
   const support = await getCommunicationSchemaSupport();
   if (!await isDirectMember(id, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  const clientMessageId = normalizedClientMessageId(req.body.clientMessageId);
+  const existing = await findExistingMessage('direct', id, req.user!.uid, clientMessageId, support);
+  if (existing) return res.status(200).json(existing);
   const replyToMessageId = req.body.replyToMessageId == null ? null : Number(req.body.replyToMessageId);
   if (replyToMessageId !== null) {
     const [source] = await db.select({ id: communicationDirectMessages.id }).from(communicationDirectMessages)
@@ -1249,6 +1310,7 @@ router.post('/direct/:id/messages', requirePermission('communications:write'), a
     support.directMessages,
     {
       body,
+      clientMessageId,
       ...(support.directMessages.replyToMessageId ? { replyToMessageId } : {}),
       authorUid: req.user!.uid,
       authorName: req.user!.name,
@@ -1451,7 +1513,7 @@ router.get('/groups', asyncHandler(async (req, res) => {
     ]);
     const latestByGroup = new Map(latestMessages.map((message) => [message.groupId, message]));
     const unreadByGroup = new Map(unreadRows.map((row) => [row.groupId, row.unreadCount]));
-    return groups.map(({ createdByUid, ...group }) => ({
+    const result = groups.map(({ createdByUid, ...group }) => ({
       id: group.id,
       name: group.name,
       sector: group.sector,
@@ -1460,6 +1522,11 @@ router.get('/groups', asyncHandler(async (req, res) => {
       lastMessage: publicLastMessage(latestByGroup.get(group.id)),
       unreadCount: unreadByGroup.get(group.id) || 0,
     }));
+    return result.sort((left, right) => {
+      const leftActivity = left.lastMessage?.createdAt?.getTime?.() ?? left.createdAt.getTime();
+      const rightActivity = right.lastMessage?.createdAt?.getTime?.() ?? right.createdAt.getTime();
+      return rightActivity - leftActivity;
+    });
   });
   return res.json(payload);
 }));
@@ -1837,11 +1904,14 @@ router.post('/groups', requirePermission('communications:manage'), allowBodyFiel
   });
   return res.status(201).json(group);
 }));
-router.post('/groups/:id/messages', requirePermission('communications:write'), allowBodyFields('body', 'replyToMessageId'), asyncHandler(async (req, res) => {
+router.post('/groups/:id/messages', requirePermission('communications:write'), allowBodyFields('body', 'replyToMessageId', 'clientMessageId'), asyncHandler(async (req, res) => {
   const id = Number(req.params.id), body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
   if (!Number.isInteger(id) || id < 1 || !body || body.length > 4000) return res.status(400).json({ error: 'Mensagem ou grupo inválido.' });
   const support = await getCommunicationSchemaSupport();
   if (!await isGroupMember(id, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
+  const clientMessageId = normalizedClientMessageId(req.body.clientMessageId);
+  const existing = await findExistingMessage('group', id, req.user!.uid, clientMessageId, support);
+  if (existing) return res.status(200).json(existing);
   const replyToMessageId = req.body.replyToMessageId == null ? null : Number(req.body.replyToMessageId);
   if (replyToMessageId !== null) {
     const [source] = await db.select({ id: communicationMessages.id }).from(communicationMessages)
@@ -1857,6 +1927,7 @@ router.post('/groups/:id/messages', requirePermission('communications:write'), a
     support.groupMessages,
     {
       body,
+      clientMessageId,
       ...(support.groupMessages.replyToMessageId ? { replyToMessageId } : {}),
       authorUid: req.user!.uid,
       authorName: req.user!.name,

@@ -22,6 +22,7 @@ const INCREMENTAL_SQL_FILES = [
   '20261210_communications_message_editing.sql',
   '20261210_communications_file_attachments.sql',
   '20261210_communications_realtime.sql',
+  '20261210_communications_reliability.sql',
 ] as const;
 
 const REQUIRED_COLUMNS: Array<[string, string]> = [
@@ -69,6 +70,8 @@ const REQUIRED_COLUMNS: Array<[string, string]> = [
   ['communication_direct_messages', 'attachment_filename'],
   ['communication_messages', 'edited_at'],
   ['communication_messages', 'attachment_filename'],
+  ['communication_messages', 'client_message_id'],
+  ['communication_direct_messages', 'client_message_id'],
 ];
 
 async function hasAllRequiredColumns(): Promise<boolean> {
