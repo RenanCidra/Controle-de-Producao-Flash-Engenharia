@@ -869,7 +869,11 @@ class ApiService {
   public getCommunicationGroupImage(groupId: number, messageId: number) { return this.getPrivateBlobUrl(`/communications/groups/${groupId}/messages/${messageId}/image`, 'Não foi possível carregar a imagem.'); }
   public sendCommunicationGroupAttachment(groupId: number, file: File) { return this.uploadCommunicationAttachment(`/communications/groups/${groupId}/attachment`, file); }
   public getCommunicationGroupAttachment(groupId: number, messageId: number) { return this.getPrivateBlobUrl(`/communications/groups/${groupId}/messages/${messageId}/attachment`, 'Não foi possível baixar o arquivo.'); }
-  public async watchCommunicationEvents(scope: { groupId?: number; directId?: number }, onChange: () => void, signal: AbortSignal): Promise<void> {
+  public getCommunicationEventHistory(scope: { groupId?: number; directId?: number }, afterEventId = 0, limit = 100) {
+    const query = new URLSearchParams({ ...(scope.groupId ? { groupId: String(scope.groupId) } : { directId: String(scope.directId) }), afterEventId: String(afterEventId), limit: String(limit) });
+    return this.request<Array<{ id: number; eventType: string; messageId: number | null; createdAt: string }>>(`/communications/events/history?${query.toString()}`);
+  }
+  public async watchCommunicationEvents(scope: { groupId?: number; directId?: number }, onChange: (eventId?: number) => void, signal: AbortSignal): Promise<void> {
     const query = scope.groupId ? `groupId=${scope.groupId}` : `directId=${scope.directId}`;
     const response = await fetch(`/api/communications/events?${query}`, { headers: { Authorization: `Bearer ${this.token || ''}`, Accept: 'text/event-stream' }, signal, cache: 'no-store' });
     if (!response.ok || !response.body) {
@@ -888,7 +892,11 @@ class ApiService {
         while (separator >= 0) {
           const block = buffer.slice(0, separator);
           buffer = buffer.slice(separator + 2);
-          if (block.split('\n').some(line => line.trim() === 'event: messages-changed')) onChange();
+          if (block.split('\n').some(line => line.trim() === 'event: messages-changed')) {
+            const dataLine = block.split('\n').find(line => line.startsWith('data:'));
+            const payload = dataLine ? JSON.parse(dataLine.slice(5).trim() || '{}') : {};
+            onChange(Number.isSafeInteger(payload.eventId) ? payload.eventId : undefined);
+          }
           separator = buffer.indexOf('\n\n');
         }
       }

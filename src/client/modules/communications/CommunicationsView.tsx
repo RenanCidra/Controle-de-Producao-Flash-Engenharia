@@ -182,6 +182,7 @@ export const CommunicationsView: React.FC<{
   const lastSeenMessageRef = useRef<{ conversationKey: string; messageId: number } | null>(null);
   const loadedConversationRef = useRef<string | null>(null);
   const messageChangesCursorRef = useRef<Date | null>(null);
+  const communicationEventCursorRef = useRef(0);
   const activeConversationRef = useRef<string | null>(null);
   const messageListRef = useRef<HTMLDivElement>(null);
   const pendingLatestScrollRef = useRef<string | null>(null);
@@ -906,9 +907,20 @@ export const CommunicationsView: React.FC<{
       const controller = new AbortController();
       streamController = controller;
       try {
+        const recoveredEvents = await api.getCommunicationEventHistory(
+          selectedGroupId !== null ? { groupId: selectedGroupId } : { directId: selectedDirectId! },
+          communicationEventCursorRef.current,
+        );
+        if (recoveredEvents.length) {
+          communicationEventCursorRef.current = recoveredEvents.at(-1)?.id || communicationEventCursorRef.current;
+          void loadMessages('poll');
+        }
         await api.watchCommunicationEvents(
           selectedGroupId !== null ? { groupId: selectedGroupId } : { directId: selectedDirectId! },
-          () => { void loadMessages('poll'); },
+          (eventId) => {
+            if (eventId) communicationEventCursorRef.current = Math.max(communicationEventCursorRef.current, eventId);
+            void loadMessages('poll');
+          },
           controller.signal,
         );
         reconnectFailures = 0;

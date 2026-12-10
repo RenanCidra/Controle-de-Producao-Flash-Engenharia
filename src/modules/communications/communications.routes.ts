@@ -2,7 +2,7 @@ import express, { Router, type Request, type RequestHandler, type Response, type
 import { randomUUID } from 'node:crypto';
 import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, lt, ne, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { createPool, db, withDbRetry } from '../../db/index.ts';
-import { communicationDirectConversations, communicationDirectMembers, communicationDirectMessages, communicationGroupMembers, communicationGroups, communicationMessages, communicationMessageReactions, communicationMessageUserActions, users } from '../../db/schema.ts';
+import { communicationDirectConversations, communicationDirectMembers, communicationDirectMessages, communicationEvents, communicationGroupMembers, communicationGroups, communicationMessages, communicationMessageReactions, communicationMessageUserActions, users } from '../../db/schema.ts';
 import { requirePermission } from '../../middleware/access-control.ts';
 import type { AuthenticatedRequest } from '../../middleware/auth.middleware.ts';
 import { allowBodyFields } from '../../middleware/request-protection.ts';
@@ -76,6 +76,28 @@ router.get('/events', asyncHandler(async (req, res) => {
   }, 60_000);
   heartbeat = setInterval(() => { if (!closed) res.write(': keep-alive\n\n'); }, 20_000);
   res.on('close', close);
+}));
+
+router.get('/events/history', asyncHandler(async (req, res) => {
+  const groupId = typeof req.query.groupId === 'string' ? Number(req.query.groupId) : null;
+  const directId = typeof req.query.directId === 'string' ? Number(req.query.directId) : null;
+  const afterEventId = typeof req.query.afterEventId === 'string' ? Number(req.query.afterEventId) : 0;
+  const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
+  if ((groupId === null) === (directId === null) || !Number.isSafeInteger(afterEventId) || afterEventId < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+    return res.status(400).json({ error: 'Informe uma conversa e um cursor de evento válidos.' });
+  }
+  const scopeId = groupId ?? directId!;
+  const kind = groupId !== null ? 'group' : 'direct';
+  const authorized = groupId !== null
+    ? await isGroupMember(scopeId, req.user!.userId)
+    : await isDirectMember(scopeId, req.user!.userId);
+  if (!authorized) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  const events = await db.select({ id: communicationEvents.id, kind: communicationEvents.kind, scopeId: communicationEvents.scopeId, messageId: communicationEvents.messageId, eventType: communicationEvents.eventType, createdAt: communicationEvents.createdAt })
+    .from(communicationEvents)
+    .where(and(eq(communicationEvents.kind, kind), eq(communicationEvents.scopeId, scopeId), gt(communicationEvents.id, afterEventId)))
+    .orderBy(asc(communicationEvents.id))
+    .limit(Math.min(limit, 200));
+  return res.status(200).json(events);
 }));
 
 function messagePageOptions(req: Request) {
