@@ -5,7 +5,7 @@ export type CommunicationChange = { kind: 'group' | 'direct'; scopeId: number; m
 type Subscriber = (event: CommunicationChange) => void;
 
 const subscribers = new Set<Subscriber>();
-const recentEvents = new Map<string, number>();
+const recentEvents = new Map<string, { timestamp: number; hasEventId: boolean }>();
 let listenerClient: PoolClient | null = null;
 let connecting: Promise<void> | null = null;
 let reconnectTimer: NodeJS.Timeout | null = null;
@@ -15,13 +15,14 @@ function dispatchCommunicationChange(event: CommunicationChange) {
     return;
   }
   const now = Date.now();
-  const key = `${event.kind}:${event.scopeId}:${event.messageId}`;
+  const key = `${event.kind}:${event.scopeId}:${event.messageId}:${event.eventType ?? ''}`;
   const last = recentEvents.get(key);
-  if (last !== undefined && now - last < 250) return;
-  recentEvents.set(key, now);
+  const hasEventId = Number.isSafeInteger(event.eventId);
+  if (last !== undefined && now - last.timestamp < 250 && (last.hasEventId || !hasEventId)) return;
+  recentEvents.set(key, { timestamp: now, hasEventId });
   if (recentEvents.size > 200) {
-    for (const [entryKey, timestamp] of recentEvents) {
-      if (now - timestamp >= 250) recentEvents.delete(entryKey);
+    for (const [entryKey, entry] of recentEvents) {
+      if (now - entry.timestamp >= 250) recentEvents.delete(entryKey);
     }
   }
   for (const subscriber of subscribers) subscriber(event);

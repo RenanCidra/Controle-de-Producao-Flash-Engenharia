@@ -46,13 +46,25 @@ router.get('/events', asyncHandler(async (req, res) => {
     : await isDirectMember(directId!, req.user!.userId);
   if (!authorized) return res.status(404).json({ error: 'Conversa não encontrada.' });
 
+  const scopeId = groupId ?? directId!;
+  const kind = groupId !== null ? 'group' : 'direct';
+  let latestEventId = 0;
+  try {
+    const [latest] = await db.select({ id: communicationEvents.id })
+      .from(communicationEvents)
+      .where(and(eq(communicationEvents.kind, kind), eq(communicationEvents.scopeId, scopeId)))
+      .orderBy(desc(communicationEvents.id))
+      .limit(1);
+    if (latest?.id) latestEventId = latest.id;
+  } catch { /* communication_events may not exist yet on unmigrated environments */ }
+
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
-  res.write('event: ready\ndata: {}\n\n');
+  res.write(`event: ready\ndata: ${JSON.stringify({ latestEventId })}\n\n`);
 
   let closed = false;
   let membershipCheck: NodeJS.Timeout | null = null;
@@ -158,10 +170,33 @@ type CommunicationSchemaSupport = {
   groupMembersHistoryClearedAt: boolean;
   hasReactionsTable: boolean;
   hasMessageUserActionsTable: boolean;
+  hasEventsTable: boolean;
+  hasEventTriggers: boolean;
   userAvatarUrl: boolean;
 };
 
 let schemaSupportCache: { value: CommunicationSchemaSupport; expiresAt: number } | null = null;
+
+async function recordCommunicationEvent(
+  kind: 'group' | 'direct',
+  scopeId: number,
+  messageId: number,
+  eventType: 'MESSAGE_CREATED' | 'MESSAGE_UPDATED' | 'MESSAGE_DELETED',
+): Promise<void> {
+  let eventId: number | undefined;
+  try {
+    const support = await getCommunicationSchemaSupport();
+    if (support.hasEventsTable && !support.hasEventTriggers) {
+      const [recorded] = await db.insert(communicationEvents)
+        .values({ kind, scopeId, messageId, eventType })
+        .returning({ id: communicationEvents.id });
+      if (recorded?.id) eventId = recorded.id;
+    }
+  } catch (error) {
+    console.warn('Could not persist communication_events row:', error);
+  }
+  emitCommunicationChange({ kind, scopeId, messageId, eventId, eventType });
+}
 
 function buildMessageTableCols(cols: Set<string>): MessageTableCols {
   return {
@@ -198,15 +233,28 @@ async function getCommunicationSchemaSupport(forceRefresh = false): Promise<Comm
     'communication_group_members',
     'communication_message_reactions',
     'communication_message_user_actions',
+    'communication_events',
     'users',
   ];
-  const { rows } = await withDbRetry(() =>
-    pool.query<{ table_name: string; column_name: string }>(
-      `SELECT table_name, column_name
-       FROM information_schema.columns
-       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-      [tables],
-    ),
+  const [{ rows }, triggerCheck] = await withDbRetry(() =>
+    Promise.all([
+      pool.query<{ table_name: string; column_name: string }>(
+        `SELECT table_name, column_name
+         FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+        [tables],
+      ),
+      pool.query<{ installed: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1
+           FROM pg_trigger t
+           JOIN pg_proc p ON p.oid = t.tgfoid
+           WHERE NOT t.tgisinternal
+             AND t.tgname = 'communication_messages_notify_change'
+             AND p.proname = 'record_communication_message_change'
+         ) AS installed`,
+      ).catch(() => ({ rows: [{ installed: false }] })),
+    ]),
   );
   const byTable = new Map<string, Set<string>>();
   for (const row of rows) {
@@ -220,6 +268,7 @@ async function getCommunicationSchemaSupport(forceRefresh = false): Promise<Comm
   const gMem = byTable.get('communication_group_members') ?? new Set<string>();
   const reactions = byTable.get('communication_message_reactions') ?? new Set<string>();
   const messageActions = byTable.get('communication_message_user_actions') ?? new Set<string>();
+  const eventCols = byTable.get('communication_events') ?? new Set<string>();
   const userCols = byTable.get('users') ?? new Set<string>();
 
   const support: CommunicationSchemaSupport = {
@@ -231,6 +280,8 @@ async function getCommunicationSchemaSupport(forceRefresh = false): Promise<Comm
     groupMembersHistoryClearedAt: gMem.has('history_cleared_at'),
     hasReactionsTable: reactions.has('group_message_id') && reactions.has('direct_message_id'),
     hasMessageUserActionsTable: messageActions.has('group_message_id') && messageActions.has('direct_message_id') && messageActions.has('is_pinned') && messageActions.has('is_favorite'),
+    hasEventsTable: eventCols.has('event_type') && eventCols.has('scope_id'),
+    hasEventTriggers: Boolean(triggerCheck.rows[0]?.installed),
     userAvatarUrl: userCols.has('avatar_url'),
   };
   const allComplete =
@@ -242,6 +293,7 @@ async function getCommunicationSchemaSupport(forceRefresh = false): Promise<Comm
     && support.groupMembersHistoryClearedAt
     && support.hasReactionsTable
     && support.hasMessageUserActionsTable
+    && support.hasEventsTable
     && support.userAvatarUrl;
   schemaSupportCache = {
     value: support,
@@ -268,7 +320,6 @@ function directMessageSelectCols(cols: MessageTableCols) {
     ...(cols.retentionStatus ? { retentionStatus: communicationDirectMessages.retentionStatus } : {}),
     ...(cols.deletedAt ? { deletedAt: communicationDirectMessages.deletedAt } : {}),
     ...(cols.deletedByUid ? { deletedByUid: communicationDirectMessages.deletedByUid } : {}),
-    ...(cols.editedAt ? { editedAt: communicationDirectMessages.editedAt } : {}),
     ...(cols.updatedAt ? { updatedAt: communicationDirectMessages.updatedAt } : {}),
     ...(cols.attachmentType ? { attachmentType: communicationDirectMessages.attachmentType } : {}),
     ...(cols.attachmentFileName ? { attachmentFileName: communicationDirectMessages.attachmentFileName } : {}),
@@ -1033,7 +1084,7 @@ router.put('/direct/:id/messages/:messageId', requirePermission('communications:
     .returning(directMessageSelectCols(cols));
   if (!updated) return res.status(409).json({ error: 'A mensagem mudou ou não pode mais ser editada.' });
   await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'UPDATE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_DIRECT_MESSAGE_EDIT', conversationId, bodyLength: body.length } }, req);
-  emitCommunicationChange({ kind: 'direct', scopeId: conversationId, messageId });
+  await recordCommunicationEvent('direct', conversationId, messageId, 'MESSAGE_UPDATED');
   return res.json(publicMessage(updated));
 }));
 
@@ -1121,7 +1172,7 @@ router.delete('/direct/:id/messages/:messageId', requirePermission('communicatio
   if (audioPath) await deletePrivateFile(audioPath).catch((error) => console.error('Failed to remove deleted direct-message audio:', error));
   if (imagePath) await deletePrivateFile(imagePath).catch((error) => console.error('Failed to remove deleted direct-message image:', error));
   await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'DELETE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_DIRECT_MESSAGE', conversationId } }, req);
-  emitCommunicationChange({ kind: 'direct', scopeId: conversationId, messageId });
+  await recordCommunicationEvent('direct', conversationId, messageId, 'MESSAGE_DELETED');
   return res.json({ success: true });
 }));
 
@@ -1200,7 +1251,7 @@ router.put('/direct/:id/messages/:messageId/drawing', requirePermission('communi
     entityId: String(messageId),
     details: { type: 'COMMUNICATION_DIRECT_DRAWING', conversationId, strokes: sanitized.strokes.length },
   }, req);
-  emitCommunicationChange({ kind: 'direct', scopeId: conversationId, messageId });
+  await recordCommunicationEvent('direct', conversationId, messageId, 'MESSAGE_UPDATED');
   return res.json(publicMessage(updated));
 }));
 
@@ -1319,7 +1370,7 @@ router.post('/direct/messages', requirePermission('communications:write'), allow
     );
     return { conversationId: conversation.id, message: publicMessage(message) };
   });
-  emitCommunicationChange({ kind: 'direct', scopeId: result.conversationId, messageId: result.message.id });
+  await recordCommunicationEvent('direct', result.conversationId, result.message.id, 'MESSAGE_CREATED');
   void NotificationsService.notifyCommunicationMessage({
     kind: 'direct',
     conversationId: result.conversationId,
@@ -1362,7 +1413,7 @@ router.post('/direct/:id/messages', requirePermission('communications:write'), a
       authorName: req.user!.name,
     },
   );
-  emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
+  await recordCommunicationEvent('direct', id, message.id, 'MESSAGE_CREATED');
   void NotificationsService.notifyCommunicationMessage({
     kind: 'direct',
     conversationId: id,
@@ -1425,7 +1476,7 @@ router.post('/direct/:id/audio', requirePermission('communications:write'), requ
         transcribed: Boolean(transcriptionText),
       },
     }, req);
-    emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
+    await recordCommunicationEvent('direct', id, message.id, 'MESSAGE_CREATED');
     void NotificationsService.notifyCommunicationMessage({ kind: 'direct', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(storedPath).catch(() => undefined); throw error; }
@@ -1479,7 +1530,7 @@ router.post('/direct/:id/image', requirePermission('communications:write'), requ
       entityId: String(message.id),
       details: { type: 'COMMUNICATION_DIRECT_IMAGE', conversationId: id, sizeBytes: req.body.length },
     }, req);
-    emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
+    await recordCommunicationEvent('direct', id, message.id, 'MESSAGE_CREATED');
     void NotificationsService.notifyCommunicationMessage({ kind: 'direct', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) {
@@ -1509,7 +1560,7 @@ router.post('/direct/:id/attachment', requirePermission('communications:write'),
       imageStoragePath: path, imageMimeType: detected.mimeType, imageSizeBytes: req.body.length, retentionStatus: 'HOT',
     });
     await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'CREATE', entity: 'SYSTEM', entityId: String(message.id), details: { type: 'COMMUNICATION_DIRECT_FILE', conversationId: id, sizeBytes: req.body.length, extension: detected.extension } }, req);
-    emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
+    await recordCommunicationEvent('direct', id, message.id, 'MESSAGE_CREATED');
     void NotificationsService.notifyCommunicationMessage({ kind: 'direct', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(path).catch(() => undefined); throw error; }
@@ -1732,7 +1783,7 @@ router.put('/groups/:id/messages/:messageId', requirePermission('communications:
     .returning(groupMessageSelectCols(cols));
   if (!updated) return res.status(409).json({ error: 'A mensagem mudou ou não pode mais ser editada.' });
   await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'UPDATE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_GROUP_MESSAGE_EDIT', groupId, bodyLength: body.length } }, req);
-  emitCommunicationChange({ kind: 'group', scopeId: groupId, messageId });
+  await recordCommunicationEvent('group', groupId, messageId, 'MESSAGE_UPDATED');
   return res.json(publicMessage(updated));
 }));
 
@@ -1820,7 +1871,7 @@ router.delete('/groups/:id/messages/:messageId', requirePermission('communicatio
   if (audioPath) await deletePrivateFile(audioPath).catch((error) => console.error('Failed to remove deleted group-message audio:', error));
   if (imagePath) await deletePrivateFile(imagePath).catch((error) => console.error('Failed to remove deleted group-message image:', error));
   await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'DELETE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_GROUP_MESSAGE', groupId } }, req);
-  emitCommunicationChange({ kind: 'group', scopeId: groupId, messageId });
+  await recordCommunicationEvent('group', groupId, messageId, 'MESSAGE_DELETED');
   return res.json({ success: true });
 }));
 
@@ -1899,7 +1950,7 @@ router.put('/groups/:id/messages/:messageId/drawing', requirePermission('communi
     entityId: String(messageId),
     details: { type: 'COMMUNICATION_GROUP_DRAWING', groupId, strokes: sanitized.strokes.length },
   }, req);
-  emitCommunicationChange({ kind: 'group', scopeId: groupId, messageId });
+  await recordCommunicationEvent('group', groupId, messageId, 'MESSAGE_UPDATED');
   return res.json(publicMessage(updated));
 }));
 router.get('/groups/:id/members', asyncHandler(async (req, res) => {
@@ -1992,7 +2043,7 @@ router.post('/groups/:id/messages', requirePermission('communications:write'), a
       authorName: req.user!.name,
     },
   );
-  emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
+  await recordCommunicationEvent('group', id, message.id, 'MESSAGE_CREATED');
   void NotificationsService.notifyCommunicationMessage({
     kind: 'group',
     conversationId: id,
@@ -2054,7 +2105,7 @@ router.post('/groups/:id/audio', requirePermission('communications:write'), requ
         transcribed: Boolean(transcriptionText),
       },
     }, req);
-    emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
+    await recordCommunicationEvent('group', id, message.id, 'MESSAGE_CREATED');
     void NotificationsService.notifyCommunicationMessage({ kind: 'group', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(storedPath).catch(() => undefined); throw error; }
@@ -2108,7 +2159,7 @@ router.post('/groups/:id/image', requirePermission('communications:write'), requ
       entityId: String(message.id),
       details: { type: 'COMMUNICATION_GROUP_IMAGE', groupId: id, sizeBytes: req.body.length },
     }, req);
-    emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
+    await recordCommunicationEvent('group', id, message.id, 'MESSAGE_CREATED');
     void NotificationsService.notifyCommunicationMessage({ kind: 'group', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) {
@@ -2138,7 +2189,7 @@ router.post('/groups/:id/attachment', requirePermission('communications:write'),
       imageStoragePath: path, imageMimeType: detected.mimeType, imageSizeBytes: req.body.length, retentionStatus: 'HOT',
     });
     await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'CREATE', entity: 'SYSTEM', entityId: String(message.id), details: { type: 'COMMUNICATION_GROUP_FILE', groupId: id, sizeBytes: req.body.length, extension: detected.extension } }, req);
-    emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
+    await recordCommunicationEvent('group', id, message.id, 'MESSAGE_CREATED');
     void NotificationsService.notifyCommunicationMessage({ kind: 'group', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(path).catch(() => undefined); throw error; }

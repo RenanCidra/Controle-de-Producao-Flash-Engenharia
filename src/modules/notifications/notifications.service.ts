@@ -279,33 +279,38 @@ export class NotificationsService {
     body: string;
     mentionedUserIds?: number[];
   }) {
-    const [recipientIds, recipients] = await Promise.all([
-      NotificationsRepository.listCommunicationRecipientIds(input.kind, input.conversationId, input.actorUserId),
-      NotificationsRepository.listActiveRecipientsWithPrefs(),
-    ]);
-    const mentionSet = new Set(input.mentionedUserIds || []);
-    const eligible = recipients.filter((user) => recipientIds.includes(user.id));
-    if (!eligible.length) return { notifiedUsers: 0, pushSent: 0 };
-    const type: NotificationEventType = mentionSet.size ? 'COMMUNICATION_MENTION' : 'COMMUNICATION_MESSAGE';
-    const title = mentionSet.size ? `${input.authorName} mencionou você` : `Nova mensagem de ${input.authorName}`;
-    const bodyPreview = input.body.replace(/\s+/g, ' ').trim().slice(0, 220) || 'Nova mensagem na Central de Comunicação.';
-    await NotificationsRepository.insertNotifications(eligible.map((user) => ({
-      userId: user.id,
-      occurrenceId: null,
-      communicationKind: input.kind,
-      communicationId: input.conversationId,
-      type,
-      title: mentionSet.has(user.id) ? title : `Nova mensagem de ${input.authorName}`,
-      bodyPreview,
-    })));
-    const pushIds = eligible.filter((user) => !isWithinQuietHours(new Date(), user.quietHoursEnabled, user.quietHoursStart, user.quietHoursEnd)).map((user) => user.id);
-    const pushSent = await this.dispatchWebPushToUsers(pushIds, {
-      title,
-      body: bodyPreview,
-      url: `/?tab=communications&${input.kind === 'group' ? 'groupId' : 'directId'}=${input.conversationId}&messageId=${input.messageId}`,
-      tag: `nexuspcp-communication-${input.kind}-${input.conversationId}`,
-    });
-    return { notifiedUsers: eligible.length, pushSent };
+    try {
+      const [recipientIds, recipients] = await Promise.all([
+        NotificationsRepository.listCommunicationRecipientIds(input.kind, input.conversationId, input.actorUserId),
+        NotificationsRepository.listActiveRecipientsWithPrefs(),
+      ]);
+      const mentionSet = new Set(input.mentionedUserIds || []);
+      const eligible = recipients.filter((user) => recipientIds.includes(user.id));
+      if (!eligible.length) return { notifiedUsers: 0, pushSent: 0 };
+      const type: NotificationEventType = mentionSet.size ? 'COMMUNICATION_MENTION' : 'COMMUNICATION_MESSAGE';
+      const title = mentionSet.size ? `${input.authorName} mencionou você` : `Nova mensagem de ${input.authorName}`;
+      const bodyPreview = input.body.replace(/\s+/g, ' ').trim().slice(0, 220) || 'Nova mensagem na Central de Comunicação.';
+      await NotificationsRepository.insertNotifications(eligible.map((user) => ({
+        userId: user.id,
+        occurrenceId: null,
+        communicationKind: input.kind,
+        communicationId: input.conversationId,
+        type,
+        title: mentionSet.has(user.id) ? title : `Nova mensagem de ${input.authorName}`,
+        bodyPreview,
+      })));
+      const pushIds = eligible.filter((user) => !isWithinQuietHours(new Date(), user.quietHoursEnabled, user.quietHoursStart, user.quietHoursEnd)).map((user) => user.id);
+      const pushSent = await this.dispatchWebPushToUsers(pushIds, {
+        title,
+        body: bodyPreview,
+        url: `/?tab=communications&${input.kind === 'group' ? 'groupId' : 'directId'}=${input.conversationId}&messageId=${input.messageId}`,
+        tag: `nexuspcp-communication-${input.kind}-${input.conversationId}`,
+      });
+      return { notifiedUsers: eligible.length, pushSent };
+    } catch (error) {
+      console.error('Failed to dispatch communication notification:', error);
+      return { notifiedUsers: 0, pushSent: 0 };
+    }
   }
 
   private static async dispatchWebPushToUsers(

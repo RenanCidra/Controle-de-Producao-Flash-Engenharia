@@ -873,7 +873,12 @@ class ApiService {
     const query = new URLSearchParams({ ...(scope.groupId ? { groupId: String(scope.groupId) } : { directId: String(scope.directId) }), afterEventId: String(afterEventId), limit: String(limit) });
     return this.request<Array<{ id: number; eventType: string; messageId: number | null; createdAt: string }>>(`/communications/events/history?${query.toString()}`);
   }
-  public async watchCommunicationEvents(scope: { groupId?: number; directId?: number }, onChange: (eventId?: number) => void, signal: AbortSignal): Promise<void> {
+  public async watchCommunicationEvents(
+    scope: { groupId?: number; directId?: number },
+    onChange: (eventId?: number) => void,
+    signal: AbortSignal,
+    onReady?: (latestEventId?: number) => void,
+  ): Promise<void> {
     const query = scope.groupId ? `groupId=${scope.groupId}` : `directId=${scope.directId}`;
     const response = await fetch(`/api/communications/events?${query}`, { headers: { Authorization: `Bearer ${this.token || ''}`, Accept: 'text/event-stream' }, signal, cache: 'no-store' });
     if (!response.ok || !response.body) {
@@ -892,7 +897,12 @@ class ApiService {
         while (separator >= 0) {
           const block = buffer.slice(0, separator);
           buffer = buffer.slice(separator + 2);
-          if (block.split('\n').some(line => line.trim() === 'event: messages-changed')) {
+          if (block.split('\n').some(line => line.trim() === 'event: ready')) {
+            const dataLine = block.split('\n').find(line => line.startsWith('data:'));
+            let payload: { latestEventId?: number } = {};
+            try { payload = dataLine ? JSON.parse(dataLine.slice(5).trim() || '{}') : {}; } catch { /* ignore malformed ready data */ }
+            onReady?.(Number.isSafeInteger(payload.latestEventId) ? payload.latestEventId : undefined);
+          } else if (block.split('\n').some(line => line.trim() === 'event: messages-changed')) {
             const dataLine = block.split('\n').find(line => line.startsWith('data:'));
             let payload: { eventId?: number } = {};
             try { payload = dataLine ? JSON.parse(dataLine.slice(5).trim() || '{}') : {}; } catch { /* polling fallback handles malformed SSE data */ }
@@ -1522,6 +1532,8 @@ export interface AppNotification {
   id: number;
   userId: number;
   occurrenceId: number | null;
+  communicationKind?: 'group' | 'direct' | null;
+  communicationId?: number | null;
   type: string;
   title: string;
   bodyPreview: string;

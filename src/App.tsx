@@ -19,7 +19,9 @@ import { ModuleErrorBoundary } from './client/components/ModuleErrorBoundary.tsx
 import { OfflineIndicator } from './client/components/PWAControls.tsx';
 import { applyThemePreference, readUserPreferences, subscribeToUserPreferences } from './client/modules/auth/user-preferences.ts';
 
-function parseNotificationDeepLink(rawUrl: string): { tab: ActiveTab; occurrenceId: number | null } | null {
+type NotificationCommunicationTarget = { kind: 'group' | 'direct'; conversationId: number; messageId?: number | null };
+
+function parseNotificationDeepLink(rawUrl: string): { tab: ActiveTab; occurrenceId: number | null; communicationTarget?: NotificationCommunicationTarget | null } | null {
   try {
     const parsed = new URL(rawUrl, window.location.origin);
     const tabParam = parsed.searchParams.get('tab');
@@ -29,6 +31,16 @@ function parseNotificationDeepLink(rawUrl: string): { tab: ActiveTab; occurrence
       return { tab: 'occurrences', occurrenceId: occId };
     }
     if (tabParam === 'communications') {
+      const groupParam = parsed.searchParams.get('groupId');
+      const directParam = parsed.searchParams.get('directId');
+      const msgParam = parsed.searchParams.get('messageId');
+      const messageId = msgParam && /^\d+$/.test(msgParam) ? Number(msgParam) : null;
+      if (groupParam && /^\d+$/.test(groupParam)) {
+        return { tab: 'communications', occurrenceId: null, communicationTarget: { kind: 'group', conversationId: Number(groupParam), messageId } };
+      }
+      if (directParam && /^\d+$/.test(directParam)) {
+        return { tab: 'communications', occurrenceId: null, communicationTarget: { kind: 'direct', conversationId: Number(directParam), messageId } };
+      }
       return { tab: 'communications', occurrenceId: null };
     }
   } catch {
@@ -71,7 +83,8 @@ export default function App() {
   const [previousTab, setPreviousTab] = useState<ActiveTab>('home');
   const [occurrencesOpFilter, setOccurrencesOpFilter] = useState<string | null>(null);
   const [occurrenceRequestId, setOccurrenceRequestId] = useState<number | null>(null);
-  const [pendingDeepLink, setPendingDeepLink] = useState<{ tab: ActiveTab; occurrenceId: number | null } | null>(() => {
+  const [communicationRequest, setCommunicationRequest] = useState<(NotificationCommunicationTarget & { requestKey: number }) | null>(null);
+  const [pendingDeepLink, setPendingDeepLink] = useState<{ tab: ActiveTab; occurrenceId: number | null; communicationTarget?: NotificationCommunicationTarget | null } | null>(() => {
     if (typeof window === 'undefined') return null;
     return parseNotificationDeepLink(window.location.href);
   });
@@ -485,6 +498,9 @@ export default function App() {
     if (pendingDeepLink.occurrenceId) {
       setOccurrenceRequestId(pendingDeepLink.occurrenceId);
     }
+    if (pendingDeepLink.communicationTarget) {
+      setCommunicationRequest({ ...pendingDeepLink.communicationTarget, requestKey: Date.now() });
+    }
     setActiveTab(pendingDeepLink.tab);
     setPendingDeepLink(null);
     if (typeof window !== 'undefined' && window.location.search) {
@@ -564,6 +580,7 @@ export default function App() {
         <ModuleErrorBoundary key={activeTab} onReturn={() => setActiveTab('home')}><Suspense fallback={<div className="flex h-[100dvh] items-center justify-center bg-[#151C25]"><LoadingState compact label="Abrindo Central de Comunicação…"/></div>}><CommunicationsView
           currentUser={currentUser}
           localPreview={DEV_PREVIEW_AUTH}
+          initialTarget={communicationRequest}
           onAskAssistant={(prompt) => { setAssistantFullScreenOnOpen(false); setAssistantPrompt(prompt); setAssistantOpen(true); }}
           onOpenAssistantConversation={() => { setAssistantPrompt(''); setAssistantFullScreenOnOpen(true); setAssistantOpen(true); }}
           onInitialLoadComplete={onCommunicationsInitialLoadComplete}
@@ -683,6 +700,10 @@ export default function App() {
               onOpenOccurrencesList={() => {
                 setOccurrenceRequestId(null);
                 setActiveTab('occurrences');
+              }}
+              onOpenCommunication={(target) => {
+                setCommunicationRequest({ ...target, requestKey: Date.now() });
+                navigateToCommunications();
               }}
               sidebarCollapsed={sidebarCollapsed}
               onToggleSidebar={handleToggleSidebar}

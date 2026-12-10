@@ -22,6 +22,7 @@ interface HeaderProps {
   onOpenAssistant?: () => void;
   onOpenOccurrence?: (occurrenceId: number) => void;
   onOpenOccurrencesList?: () => void;
+  onOpenCommunication?: (target: { kind: 'group' | 'direct'; conversationId: number }) => void;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
 }
@@ -36,6 +37,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAssistant,
   onOpenOccurrence,
   onOpenOccurrencesList,
+  onOpenCommunication,
   sidebarCollapsed,
   onToggleSidebar,
 }) => {
@@ -97,6 +99,7 @@ export const Header: React.FC<HeaderProps> = ({
           variant="header"
           onOpenOccurrence={(occId) => onOpenOccurrence?.(occId)}
           onOpenOccurrencesList={onOpenOccurrencesList}
+          onOpenCommunication={onOpenCommunication}
         />
 
         {/* Current plant context (settings are opened only from the profile menu) */}

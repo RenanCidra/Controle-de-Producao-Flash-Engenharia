@@ -90,6 +90,7 @@ const previewConversationMessages = (conversationKey: string, currentUser: AuthU
 export const CommunicationsView: React.FC<{
   currentUser: AuthUser | null;
   localPreview: boolean;
+  initialTarget?: { kind: 'group' | 'direct'; conversationId: number; messageId?: number | null; requestKey?: number } | null;
   onBack: () => void;
   onInitialLoadComplete: () => void;
   onOpenProfile: () => void;
@@ -104,6 +105,7 @@ export const CommunicationsView: React.FC<{
 }> = ({
   currentUser,
   localPreview,
+  initialTarget,
   onBack,
   onInitialLoadComplete,
   onOpenProfile,
@@ -183,7 +185,9 @@ export const CommunicationsView: React.FC<{
   const lastSeenMessageRef = useRef<{ conversationKey: string; messageId: number } | null>(null);
   const loadedConversationRef = useRef<string | null>(null);
   const messageChangesCursorRef = useRef<Date | null>(null);
-  const communicationEventCursorRef = useRef(0);
+  const communicationEventCursorRef = useRef(new Map<string, number>());
+  const handledInitialTargetRef = useRef<number | null>(null);
+  const pendingNotificationRefreshRef = useRef<string | null>(null);
   const activeConversationRef = useRef<string | null>(null);
   const messageListRef = useRef<HTMLDivElement>(null);
   const pendingLatestScrollRef = useRef<string | null>(null);
@@ -387,7 +391,7 @@ export const CommunicationsView: React.FC<{
       return;
     }
 
-    pendingLatestScrollRef.current = conversationKey;
+    pendingLatestScrollRef.current = pendingGlobalSearchMessageRef.current === null ? conversationKey : null;
     const cached = getCachedConversation<Message>(cacheScope, conversationKey);
     if (cached) {
       setMessages(cached.messages);
@@ -465,6 +469,35 @@ export const CommunicationsView: React.FC<{
     setSection('occurrences');
     setSelectedOccurrenceId(occId);
   };
+
+  const openCommunicationTarget = useCallback((target: { kind: 'group' | 'direct'; conversationId: number; messageId?: number | null }) => {
+    const targetKey = `${target.kind}:${target.conversationId}`;
+    pendingNotificationRefreshRef.current = targetKey;
+    setAssistantActive(false);
+    setSelectedOccurrenceId(null);
+    setDraftRecipient(null);
+    setPendingImageFiles(null);
+    setSection(target.kind === 'group' ? 'groups' : 'conversations');
+    if (target.messageId) {
+      pendingLatestScrollRef.current = null;
+      pendingGlobalSearchMessageRef.current = target.messageId;
+    }
+    if (target.kind === 'group') {
+      setSelectedDirectId(null);
+      setSelectedGroupId(target.conversationId);
+    } else {
+      setSelectedGroupId(null);
+      setSelectedDirectId(target.conversationId);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!initialTarget) return;
+    const key = initialTarget.requestKey ?? (initialTarget.kind === 'group' ? initialTarget.conversationId : -initialTarget.conversationId);
+    if (handledInitialTargetRef.current === key) return;
+    handledInitialTargetRef.current = key;
+    openCommunicationTarget(initialTarget);
+  }, [initialTarget, openCommunicationTarget]);
 
   useEffect(() => { setMessageDetails(null); setConversationInfoOpen(false); setProfileUser(null); }, [selectedGroupId, selectedDirectId]);
   useEffect(() => {
@@ -688,6 +721,8 @@ export const CommunicationsView: React.FC<{
     }
 
     if (trigger === 'switch' && !initial) {
+      const forcedByNotification = pendingNotificationRefreshRef.current === conversationKey;
+      if (forcedByNotification) pendingNotificationRefreshRef.current = null;
       const cachedLatest = messagesRef.current.at(-1);
       const summary = selectedGroupId !== null
         ? groupsRef.current.find(group => group.id === selectedGroupId)
@@ -701,7 +736,7 @@ export const CommunicationsView: React.FC<{
           || Boolean(summaryLast.deletedAt) !== Boolean(cachedLatest.deletedAt)
         ),
       );
-      if (!hasUnread && !hasNewerInSummary) {
+      if (!forcedByNotification && !hasUnread && !hasNewerInSummary) {
         return;
       }
     }
@@ -952,22 +987,34 @@ export const CommunicationsView: React.FC<{
       streamConnecting = true;
       const controller = new AbortController();
       streamController = controller;
+      const scope = selectedGroupId !== null ? { groupId: selectedGroupId } : { directId: selectedDirectId! };
+      const scopeKey = selectedGroupId !== null ? `group:${selectedGroupId}` : `direct:${selectedDirectId!}`;
       try {
-        const recoveredEvents = await api.getCommunicationEventHistory(
-          selectedGroupId !== null ? { groupId: selectedGroupId } : { directId: selectedDirectId! },
-          communicationEventCursorRef.current,
-        );
-        if (recoveredEvents.length) {
-          communicationEventCursorRef.current = recoveredEvents.at(-1)?.id || communicationEventCursorRef.current;
-          void loadMessages('poll');
+        const previousCursor = communicationEventCursorRef.current.get(scopeKey) ?? 0;
+        if (previousCursor > 0) {
+          const recoveredEvents = await api.getCommunicationEventHistory(scope, previousCursor);
+          if (recoveredEvents.length) {
+            const latestRecoveredId = recoveredEvents.at(-1)?.id ?? previousCursor;
+            communicationEventCursorRef.current.set(scopeKey, Math.max(previousCursor, latestRecoveredId));
+            void loadMessages('poll');
+          }
         }
         await api.watchCommunicationEvents(
-          selectedGroupId !== null ? { groupId: selectedGroupId } : { directId: selectedDirectId! },
+          scope,
           (eventId) => {
-            if (eventId) communicationEventCursorRef.current = Math.max(communicationEventCursorRef.current, eventId);
+            if (eventId) {
+              const currentCursor = communicationEventCursorRef.current.get(scopeKey) ?? 0;
+              communicationEventCursorRef.current.set(scopeKey, Math.max(currentCursor, eventId));
+            }
             void loadMessages('poll');
           },
           controller.signal,
+          (latestEventId) => {
+            if (latestEventId) {
+              const currentCursor = communicationEventCursorRef.current.get(scopeKey) ?? 0;
+              communicationEventCursorRef.current.set(scopeKey, Math.max(currentCursor, latestEventId));
+            }
+          },
         );
         reconnectFailures = 0;
       } catch {
@@ -1944,6 +1991,7 @@ export const CommunicationsView: React.FC<{
             allowPushOptIn
             onOpenOccurrence={openOccurrenceInCentral}
             onOpenOccurrencesList={() => { setSection('occurrences'); clearSelection(); }}
+            onOpenCommunication={openCommunicationTarget}
           />
         </div>
         <div className="mt-auto"><UserAccountMenu compact currentUser={currentUser} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} onOpenFeedback={onOpenFeedback} onOpenHelpInfo={onOpenHelpInfo} onOpenShortcuts={onOpenShortcuts} onLogout={onLogout}/></div>
@@ -1964,6 +2012,7 @@ export const CommunicationsView: React.FC<{
                 allowPushOptIn
                 onOpenOccurrence={openOccurrenceInCentral}
                 onOpenOccurrencesList={() => { setSection('occurrences'); clearSelection(); }}
+                onOpenCommunication={openCommunicationTarget}
               />
             </div>
             {section === 'groups' && canCreateGroups && <button type="button" onClick={() => void openCreateGroup()} title="Criar grupo" aria-label="Criar grupo" className="rounded-full bg-[#FFAA00] p-2 text-[#151C25] hover:bg-amber-300"><Plus size={18}/></button>}

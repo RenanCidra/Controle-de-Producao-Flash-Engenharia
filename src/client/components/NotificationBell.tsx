@@ -21,6 +21,7 @@ interface NotificationBellProps {
   allowPushOptIn?: boolean;
   onOpenOccurrence: (occurrenceId: number) => void;
   onOpenOccurrencesList?: () => void;
+  onOpenCommunication?: (target: { kind: 'group' | 'direct'; conversationId: number }) => void;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -41,6 +42,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   allowPushOptIn = false,
   onOpenOccurrence,
   onOpenOccurrencesList,
+  onOpenCommunication,
 }) => {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotification[]>([]);
@@ -132,6 +134,8 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     setOpen(false);
     if (item.occurrenceId) {
       onOpenOccurrence(item.occurrenceId);
+    } else if (item.communicationKind && item.communicationId && onOpenCommunication) {
+      onOpenCommunication({ kind: item.communicationKind, conversationId: item.communicationId });
     } else {
       onOpenOccurrencesList?.();
     }
@@ -324,7 +328,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                         {item.bodyPreview}
                       </p>
                     </div>
-                    {item.occurrenceId && (
+                    {(item.occurrenceId || (item.communicationKind && item.communicationId)) && (
                       <ExternalLink className="mt-1 h-3.5 w-3.5 shrink-0 text-slate-300" />
                     )}
                   </button>
