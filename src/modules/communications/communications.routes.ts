@@ -662,6 +662,11 @@ function normalizedClientMessageId(value: unknown): string | null {
   return normalized.length >= 8 && normalized.length <= 100 ? normalized : null;
 }
 
+function normalizedMentionedUserIds(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((id): id is number => Number.isSafeInteger(id) && id > 0))].slice(0, 50);
+}
+
 async function findExistingMessage(
   kind: 'group' | 'direct',
   parentId: number,
@@ -1247,10 +1252,11 @@ router.post('/direct/start', requirePermission('communications:write'), allowBod
   return res.status(200).json(result);
 }));
 
-router.post('/direct/messages', requirePermission('communications:write'), allowBodyFields('recipientId', 'body', 'clientMessageId'), asyncHandler(async (req, res) => {
+router.post('/direct/messages', requirePermission('communications:write'), allowBodyFields('recipientId', 'body', 'clientMessageId', 'mentionedUserIds'), asyncHandler(async (req, res) => {
   const recipientId = Number(req.body.recipientId);
   const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
   const clientMessageId = normalizedClientMessageId(req.body.clientMessageId);
+  const mentionedUserIds = normalizedMentionedUserIds(req.body.mentionedUserIds);
   if (!Number.isInteger(recipientId) || recipientId < 1 || recipientId === req.user!.userId || !body || body.length > 4000) {
     return res.status(400).json({ error: 'Destinatário ou mensagem inválidos.' });
   }
@@ -1297,16 +1303,18 @@ router.post('/direct/messages', requirePermission('communications:write'), allow
     actorUserId: req.user!.userId,
     authorName: req.user!.name,
     body,
+    mentionedUserIds,
   });
   return res.status(201).json(result);
 }));
 
-router.post('/direct/:id/messages', requirePermission('communications:write'), allowBodyFields('body', 'replyToMessageId', 'clientMessageId'), asyncHandler(async (req, res) => {
+router.post('/direct/:id/messages', requirePermission('communications:write'), allowBodyFields('body', 'replyToMessageId', 'clientMessageId', 'mentionedUserIds'), asyncHandler(async (req, res) => {
   const id = Number(req.params.id), body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
   if (!Number.isInteger(id) || id < 1 || !body || body.length > 4000) return res.status(400).json({ error: 'Mensagem ou conversa inválida.' });
   const support = await getCommunicationSchemaSupport();
   if (!await isDirectMember(id, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
   const clientMessageId = normalizedClientMessageId(req.body.clientMessageId);
+  const mentionedUserIds = normalizedMentionedUserIds(req.body.mentionedUserIds);
   const existing = await findExistingMessage('direct', id, req.user!.uid, clientMessageId, support);
   if (existing) return res.status(200).json(existing);
   const replyToMessageId = req.body.replyToMessageId == null ? null : Number(req.body.replyToMessageId);
@@ -1338,6 +1346,7 @@ router.post('/direct/:id/messages', requirePermission('communications:write'), a
     actorUserId: req.user!.userId,
     authorName: req.user!.name,
     body,
+    mentionedUserIds,
   });
   return res.status(201).json(publicMessage(message));
 }));
@@ -1393,6 +1402,7 @@ router.post('/direct/:id/audio', requirePermission('communications:write'), requ
       },
     }, req);
     emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
+    void NotificationsService.notifyCommunicationMessage({ kind: 'direct', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(storedPath).catch(() => undefined); throw error; }
 }));
@@ -1446,6 +1456,7 @@ router.post('/direct/:id/image', requirePermission('communications:write'), requ
       details: { type: 'COMMUNICATION_DIRECT_IMAGE', conversationId: id, sizeBytes: req.body.length },
     }, req);
     emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
+    void NotificationsService.notifyCommunicationMessage({ kind: 'direct', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) {
     await deletePrivateFile(storedPath).catch(() => undefined);
@@ -1475,6 +1486,7 @@ router.post('/direct/:id/attachment', requirePermission('communications:write'),
     });
     await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'CREATE', entity: 'SYSTEM', entityId: String(message.id), details: { type: 'COMMUNICATION_DIRECT_FILE', conversationId: id, sizeBytes: req.body.length, extension: detected.extension } }, req);
     emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
+    void NotificationsService.notifyCommunicationMessage({ kind: 'direct', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(path).catch(() => undefined); throw error; }
 }));
@@ -1926,12 +1938,13 @@ router.post('/groups', requirePermission('communications:manage'), allowBodyFiel
   });
   return res.status(201).json(group);
 }));
-router.post('/groups/:id/messages', requirePermission('communications:write'), allowBodyFields('body', 'replyToMessageId', 'clientMessageId'), asyncHandler(async (req, res) => {
+router.post('/groups/:id/messages', requirePermission('communications:write'), allowBodyFields('body', 'replyToMessageId', 'clientMessageId', 'mentionedUserIds'), asyncHandler(async (req, res) => {
   const id = Number(req.params.id), body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
   if (!Number.isInteger(id) || id < 1 || !body || body.length > 4000) return res.status(400).json({ error: 'Mensagem ou grupo inválido.' });
   const support = await getCommunicationSchemaSupport();
   if (!await isGroupMember(id, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
   const clientMessageId = normalizedClientMessageId(req.body.clientMessageId);
+  const mentionedUserIds = normalizedMentionedUserIds(req.body.mentionedUserIds);
   const existing = await findExistingMessage('group', id, req.user!.uid, clientMessageId, support);
   if (existing) return res.status(200).json(existing);
   const replyToMessageId = req.body.replyToMessageId == null ? null : Number(req.body.replyToMessageId);
@@ -1963,6 +1976,7 @@ router.post('/groups/:id/messages', requirePermission('communications:write'), a
     actorUserId: req.user!.userId,
     authorName: req.user!.name,
     body,
+    mentionedUserIds,
   });
   return res.status(201).json(publicMessage(message));
 }));
@@ -2017,6 +2031,7 @@ router.post('/groups/:id/audio', requirePermission('communications:write'), requ
       },
     }, req);
     emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
+    void NotificationsService.notifyCommunicationMessage({ kind: 'group', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(storedPath).catch(() => undefined); throw error; }
 }));
@@ -2070,6 +2085,7 @@ router.post('/groups/:id/image', requirePermission('communications:write'), requ
       details: { type: 'COMMUNICATION_GROUP_IMAGE', groupId: id, sizeBytes: req.body.length },
     }, req);
     emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
+    void NotificationsService.notifyCommunicationMessage({ kind: 'group', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) {
     await deletePrivateFile(storedPath).catch(() => undefined);
@@ -2099,6 +2115,7 @@ router.post('/groups/:id/attachment', requirePermission('communications:write'),
     });
     await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'CREATE', entity: 'SYSTEM', entityId: String(message.id), details: { type: 'COMMUNICATION_GROUP_FILE', groupId: id, sizeBytes: req.body.length, extension: detected.extension } }, req);
     emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
+    void NotificationsService.notifyCommunicationMessage({ kind: 'group', conversationId: id, messageId: message.id, actorUserId: req.user!.userId, authorName: req.user!.name, body: message.body });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(path).catch(() => undefined); throw error; }
 }));

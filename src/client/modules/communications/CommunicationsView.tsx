@@ -1564,7 +1564,8 @@ export const CommunicationsView: React.FC<{
       if (selectedGroupId !== null) {
         const targetKey = `group:${selectedGroupId}`;
         pendingLatestScrollRef.current = targetKey;
-        const created = await api.sendCommunicationMessage(selectedGroupId, messageBody, replyingTo?.id, clientMessageId);
+        const mentionedUserIds = directory.filter(user => messageBody.toLocaleLowerCase().includes(`@${user.name.toLocaleLowerCase()}`)).map(user => user.id);
+        const created = await api.sendCommunicationMessage(selectedGroupId, messageBody, replyingTo?.id, clientMessageId, mentionedUserIds);
         setBody('');
         setReplyingTo(null);
         const nextMessages = created?.id ? mergeMessages(messagesRef.current, [created]) : await api.getCommunicationMessages(selectedGroupId);
@@ -1575,7 +1576,8 @@ export const CommunicationsView: React.FC<{
       } else if (selectedDirectId !== null) {
         const targetKey = `direct:${selectedDirectId}`;
         pendingLatestScrollRef.current = targetKey;
-        const created = await api.sendCommunicationDirectMessage(selectedDirectId, messageBody, replyingTo?.id, clientMessageId);
+        const mentionedUserIds = directory.filter(user => messageBody.toLocaleLowerCase().includes(`@${user.name.toLocaleLowerCase()}`)).map(user => user.id);
+        const created = await api.sendCommunicationDirectMessage(selectedDirectId, messageBody, replyingTo?.id, clientMessageId, mentionedUserIds);
         setBody('');
         setReplyingTo(null);
         const nextMessages = created?.id ? mergeMessages(messagesRef.current, [created]) : await api.getCommunicationDirectMessages(selectedDirectId);
@@ -1584,7 +1586,8 @@ export const CommunicationsView: React.FC<{
         saveMessagesToCache(targetKey, nextMessages, hasOlderMessagesRef.current);
         await loadDirects();
       } else if (draftRecipient) {
-        const started = await api.startCommunicationDirectMessage(draftRecipient.id, messageBody, clientMessageId);
+        const mentionedUserIds = directory.filter(user => messageBody.toLocaleLowerCase().includes(`@${user.name.toLocaleLowerCase()}`)).map(user => user.id);
+        const started = await api.startCommunicationDirectMessage(draftRecipient.id, messageBody, clientMessageId, mentionedUserIds);
         const targetKey = `direct:${started.conversationId}`;
         loadedConversationRef.current = targetKey;
         pendingLatestScrollRef.current = targetKey;
