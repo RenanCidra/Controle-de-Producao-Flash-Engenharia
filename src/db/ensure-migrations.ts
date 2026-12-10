@@ -74,6 +74,9 @@ const REQUIRED_COLUMNS: Array<[string, string]> = [
   ['communication_messages', 'attachment_filename'],
   ['communication_messages', 'client_message_id'],
   ['communication_direct_messages', 'client_message_id'],
+  ['notifications', 'communication_kind'],
+  ['notifications', 'communication_id'],
+  ['communication_events', 'event_type'],
 ];
 
 async function hasAllRequiredColumns(): Promise<boolean> {

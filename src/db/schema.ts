@@ -1,5 +1,5 @@
 import { relations, sql } from "drizzle-orm";
-import { bigint, boolean, check, index, integer, jsonb, numeric, pgTable, serial, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, bigserial, boolean, check, index, integer, jsonb, numeric, pgTable, serial, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
 
 // Organizations own accounts, employee records, and operational data.
 export const organizations = pgTable("organizations", {
@@ -560,6 +560,7 @@ export const communicationMessages = pgTable("communication_messages", {
 }, (table) => [
   index("communication_messages_group_idx").on(table.groupId, table.createdAt),
   index("communication_messages_body_trgm_idx").using("gin", table.body.op("gin_trgm_ops")),
+  uniqueIndex("communication_messages_author_client_id_uidx").on(table.authorUid, table.clientMessageId).where(sql`${table.clientMessageId} IS NOT NULL`),
   check("communication_messages_attachment_type_check", sql`${table.attachmentType} IS NULL OR ${table.attachmentType} IN ('IMAGE', 'DRAWING', 'FILE')`),
 ]);
 
@@ -609,6 +610,7 @@ export const communicationDirectMessages = pgTable("communication_direct_message
 }, (table) => [
   index("communication_direct_messages_conversation_idx").on(table.conversationId, table.createdAt),
   index("communication_direct_messages_body_trgm_idx").using("gin", table.body.op("gin_trgm_ops")),
+  uniqueIndex("communication_direct_messages_author_client_id_uidx").on(table.authorUid, table.clientMessageId).where(sql`${table.clientMessageId} IS NOT NULL`),
   check("communication_direct_messages_attachment_type_check", sql`${table.attachmentType} IS NULL OR ${table.attachmentType} IN ('IMAGE', 'DRAWING', 'FILE')`),
 ]);
 
@@ -642,6 +644,21 @@ export const communicationMessageUserActions = pgTable("communication_message_us
   uniqueIndex("communication_message_user_actions_group_unique").on(table.groupMessageId, table.userId).where(sql`${table.groupMessageId} IS NOT NULL`),
   uniqueIndex("communication_message_user_actions_direct_unique").on(table.directMessageId, table.userId).where(sql`${table.directMessageId} IS NOT NULL`),
   index("communication_message_user_actions_user_idx").on(table.userId),
+]);
+
+// Durable communication change log used as recovery source for missed SSE packets.
+export const communicationEvents = pgTable("communication_events", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  kind: text("kind").notNull(),
+  scopeId: integer("scope_id").notNull(),
+  messageId: integer("message_id"),
+  eventType: text("event_type").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("communication_events_scope_idx").on(table.kind, table.scopeId, table.id),
+  index("communication_events_created_idx").on(table.createdAt.desc()),
+  check("communication_events_kind_check", sql`${table.kind} IN ('group', 'direct')`),
+  check("communication_events_event_type_check", sql`${table.eventType} IN ('MESSAGE_CREATED', 'MESSAGE_UPDATED', 'MESSAGE_DELETED')`),
 ]);
 
 // Legacy private media table retained read/delete-only for safe incremental migration out of Postgres.
