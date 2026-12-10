@@ -2564,11 +2564,20 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
   const [menuAbove, setMenuAbove] = useState(false);
   const [menuPosition, setMenuPosition] = useState<React.CSSProperties>({});
   const [copied, setCopied] = useState(false);
+  const [quotedMessageId, setQuotedMessageId] = useState<number | null>(null);
   const latestMessageIdRef = useRef<number | null>(null);
   const query = searchQuery.trim().toLocaleLowerCase();
   const visibleMessages = (Array.isArray(messages) ? messages : []).filter(message => !query || `${message.body} ${message.authorName}`.toLocaleLowerCase().includes(query));
   const groupedMessages = groupMessagesByDay(visibleMessages, (message) => message.createdAt);
   const quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+  const locateQuotedMessage = (messageId: number) => {
+    setQuotedMessageId(messageId);
+    requestAnimationFrame(() => {
+      const target = scrollerRef.current?.querySelector(`[data-message-id="${messageId}"]`);
+      if (target instanceof HTMLElement) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    window.setTimeout(() => setQuotedMessageId(current => current === messageId ? null : current), 2600);
+  };
   useEffect(() => {
     setOpenMenuId(null);
     setReactionMenuId(null);
@@ -2649,7 +2658,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
           const readByCount = message.readByCount || 0;
           const recipientCount = message.recipientCount || 0;
           const allRecipientsRead = recipientCount > 0 && readByCount >= recipientCount;
-          const isActiveHighlight = selectedMessageId === message.id || highlightedMessageId === message.id;
+          const isActiveHighlight = selectedMessageId === message.id || highlightedMessageId === message.id || quotedMessageId === message.id;
           return <article key={`msg-${message.id || index}-${message.createdAt || ''}`} data-message-id={message.id} data-message-bubble data-message-own={own ? 'true' : 'false'} className={`group relative w-fit min-w-0 max-w-[90%] rounded-xl border px-3.5 py-2.5 shadow-sm transition-[border-color,box-shadow] duration-200 sm:max-w-[82%] ${own ? 'ml-auto border-[#D4AE58] bg-[#FFF4D6]' : 'border-[#C4CED9] bg-white'} ${isActiveHighlight ? 'border-amber-500 ring-2 ring-amber-400/35' : ''}`}>
             <AnimatePresence>
               {openMenuId === message.id && <motion.div
@@ -2685,7 +2694,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
               </motion.div>}
             </AnimatePresence>
             <div className="mb-1 flex min-h-8 items-center gap-2"><p className="min-w-0 truncate text-[10px] font-semibold text-[#916B19]">{message.authorName}</p>{messageActions.pinnedId === message.id && <span title={translateText('Fixada para você')} className="inline-flex shrink-0 items-center gap-0.5 text-[9px] text-slate-500"><Pin size={10}/>{translateText('Fixada')}</span>}<button type="button" data-message-action-trigger aria-haspopup="menu" onClick={event => toggleMenu(event, message.id)} aria-label={translateText('Ações da mensagem')} title={translateText('Ações da mensagem')} aria-expanded={openMenuId === message.id} className={`ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${openMenuId === message.id ? 'border-amber-500 bg-amber-100 text-[#573900]' : 'border-slate-300 bg-white/90 text-slate-600 hover:border-amber-500 hover:bg-amber-50 hover:text-[#573900] md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100'}`}><ChevronDown className={`transition-transform ${openMenuId === message.id && menuAbove ? 'rotate-180' : ''}`} size={18}/></button></div>
-            {message.replyToMessageId && <div data-message-quote className="mb-2 border-l-2 border-[#D97706] bg-[#E9EEF4] px-2.5 py-1.5"><p className="text-[10px] font-semibold text-[#916B19]">{quoted?.authorName || 'Mensagem anterior'}</p><p className="line-clamp-2 whitespace-pre-wrap break-words text-xs text-slate-600">{quoted?.body || 'Conteúdo fora do histórico carregado'}</p></div>}
+            {message.replyToMessageId && <button type="button" data-message-quote aria-label={translateText('Ir para mensagem respondida')} onClick={() => locateQuotedMessage(message.replyToMessageId!)} className="mb-2 block w-full border-l-2 border-[#D97706] bg-[#E9EEF4] px-2.5 py-1.5 text-left transition-colors hover:bg-[#DCE5EF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"><p className="text-[10px] font-semibold text-[#916B19]">{quoted?.authorName || 'Mensagem anterior'}</p><p className="line-clamp-2 whitespace-pre-wrap break-words text-xs text-slate-600">{quoted?.body || 'Conteúdo fora do histórico carregado'}</p></button>}
             {(message.imagePreviewUrl || (message.hasImage && !message.deletedAt && message.retentionStatus !== 'DELETED')) && (
               <div className="mb-1.5">
                 <AnnotatedImagePreview
