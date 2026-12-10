@@ -3,8 +3,11 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 
-const { SQL_HOST: host, SQL_DB_NAME: database, SQL_ADMIN_USER: user, SQL_ADMIN_PASSWORD: password } = process.env;
-if (!host || !database || !user || !password) throw new Error('SQL_HOST, SQL_DB_NAME, SQL_ADMIN_USER e SQL_ADMIN_PASSWORD são necessários.');
+const host = process.env.SQL_HOST;
+const database = process.env.SQL_DB_NAME;
+const user = process.env.SQL_ADMIN_USER || process.env.SQL_USER;
+const password = process.env.SQL_ADMIN_PASSWORD || process.env.SQL_PASSWORD;
+if (!host || !database || !user || !password) throw new Error('SQL_HOST, SQL_DB_NAME, SQL_ADMIN_USER/SQL_USER e SQL_ADMIN_PASSWORD/SQL_PASSWORD são necessários.');
 const pool = new Pool({ host, database, user, password, max: 1, connectionTimeoutMillis: 15000 });
 try {
   const migrations = await Promise.all([

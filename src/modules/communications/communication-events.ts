@@ -5,9 +5,31 @@ export type CommunicationChange = { kind: 'group' | 'direct'; scopeId: number; m
 type Subscriber = (event: CommunicationChange) => void;
 
 const subscribers = new Set<Subscriber>();
+const recentEvents = new Map<string, number>();
 let listenerClient: PoolClient | null = null;
 let connecting: Promise<void> | null = null;
 let reconnectTimer: NodeJS.Timeout | null = null;
+
+function dispatchCommunicationChange(event: CommunicationChange) {
+  if ((event.kind !== 'group' && event.kind !== 'direct') || !Number.isSafeInteger(event.scopeId) || !Number.isSafeInteger(event.messageId)) {
+    return;
+  }
+  const now = Date.now();
+  const key = `${event.kind}:${event.scopeId}:${event.messageId}`;
+  const last = recentEvents.get(key);
+  if (last !== undefined && now - last < 250) return;
+  recentEvents.set(key, now);
+  if (recentEvents.size > 200) {
+    for (const [entryKey, timestamp] of recentEvents) {
+      if (now - timestamp >= 250) recentEvents.delete(entryKey);
+    }
+  }
+  for (const subscriber of subscribers) subscriber(event);
+}
+
+export function emitCommunicationChange(event: CommunicationChange) {
+  dispatchCommunicationChange(event);
+}
 
 function scheduleReconnect() {
   if (!subscribers.size || reconnectTimer) return;
@@ -28,7 +50,7 @@ async function connectListener(): Promise<void> {
       try {
         const parsed = JSON.parse(notification.payload) as Partial<CommunicationChange>;
         if ((parsed.kind !== 'group' && parsed.kind !== 'direct') || !Number.isSafeInteger(parsed.scopeId) || !Number.isSafeInteger(parsed.messageId)) return;
-        for (const subscriber of subscribers) subscriber(parsed as CommunicationChange);
+        dispatchCommunicationChange(parsed as CommunicationChange);
       } catch { /* Ignore malformed notifications; the client polling fallback remains active. */ }
     });
     client.on('error', (error) => {

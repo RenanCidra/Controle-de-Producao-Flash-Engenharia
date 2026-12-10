@@ -550,10 +550,14 @@ export const communicationMessages = pgTable("communication_messages", {
   drawingData: jsonb("drawing_data").$type<Record<string, unknown> | null>(),
   deletedAt: timestamp("deleted_at"),
   deletedByUid: text("deleted_by_uid"),
-  editedAt: timestamp("edited_at"),
+  editedAt: timestamp("edited_at", { withTimezone: true }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-}, (table) => [index("communication_messages_group_idx").on(table.groupId, table.createdAt)]);
+}, (table) => [
+  index("communication_messages_group_idx").on(table.groupId, table.createdAt),
+  index("communication_messages_body_trgm_idx").using("gin", table.body.op("gin_trgm_ops")),
+  check("communication_messages_attachment_type_check", sql`${table.attachmentType} IS NULL OR ${table.attachmentType} IN ('IMAGE', 'DRAWING', 'FILE')`),
+]);
 
 export const communicationDirectConversations = pgTable("communication_direct_conversations", {
   id: serial("id").primaryKey(),
@@ -594,10 +598,14 @@ export const communicationDirectMessages = pgTable("communication_direct_message
   drawingData: jsonb("drawing_data").$type<Record<string, unknown> | null>(),
   deletedAt: timestamp("deleted_at"),
   deletedByUid: text("deleted_by_uid"),
-  editedAt: timestamp("edited_at"),
+  editedAt: timestamp("edited_at", { withTimezone: true }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-}, (table) => [index("communication_direct_messages_conversation_idx").on(table.conversationId, table.createdAt)]);
+}, (table) => [
+  index("communication_direct_messages_conversation_idx").on(table.conversationId, table.createdAt),
+  index("communication_direct_messages_body_trgm_idx").using("gin", table.body.op("gin_trgm_ops")),
+  check("communication_direct_messages_attachment_type_check", sql`${table.attachmentType} IS NULL OR ${table.attachmentType} IN ('IMAGE', 'DRAWING', 'FILE')`),
+]);
 
 export const communicationMessageReactions = pgTable("communication_message_reactions", {
   id: serial("id").primaryKey(),
@@ -622,7 +630,7 @@ export const communicationMessageUserActions = pgTable("communication_message_us
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   isPinned: boolean("is_pinned").notNull().default(false),
   isFavorite: boolean("is_favorite").notNull().default(false),
-  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   check("communication_message_user_actions_target_check", sql`(${table.groupMessageId} IS NOT NULL AND ${table.directMessageId} IS NULL) OR (${table.groupMessageId} IS NULL AND ${table.directMessageId} IS NOT NULL)`),
   check("communication_message_user_actions_nonempty_check", sql`${table.isPinned} OR ${table.isFavorite}`),
@@ -662,7 +670,7 @@ export const mediaRetentionLog = pgTable("media_retention_log", {
 // Daily PostgreSQL disk size snapshots to compute 7-day growth and remaining disk days.
 export const storageUsageSnapshots = pgTable("storage_usage_snapshots", {
   id: serial("id").primaryKey(),
-  snapshotDate: text("snapshot_date").notNull().unique(),
+  snapshotDate: text("snapshot_date").notNull().unique("storage_usage_snapshots_snapshot_date_key"),
   databaseBytes: bigint("database_bytes", { mode: "number" }).notNull(),
   recordedAt: timestamp("recorded_at", { withTimezone: true }).defaultNow().notNull(),
 });

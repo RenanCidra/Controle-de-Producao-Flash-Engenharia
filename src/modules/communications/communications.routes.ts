@@ -19,7 +19,7 @@ import {
 import { AuditService } from '../../services/audit.service.ts';
 import { transcribeAudioBuffer } from '../storage/audio-transcription.service.ts';
 import { requireMediaUploadCapacity } from '../storage/storage-monitor.service.ts';
-import { subscribeToCommunicationChanges } from './communication-events.ts';
+import { emitCommunicationChange, subscribeToCommunicationChanges } from './communication-events.ts';
 
 const router = Router();
 router.use(requirePermission('communications:read'));
@@ -153,9 +153,9 @@ function buildMessageTableCols(cols: Set<string>): MessageTableCols {
   };
 }
 
-async function getCommunicationSchemaSupport(): Promise<CommunicationSchemaSupport> {
+async function getCommunicationSchemaSupport(forceRefresh = false): Promise<CommunicationSchemaSupport> {
   const now = Date.now();
-  if (schemaSupportCache && schemaSupportCache.expiresAt > now) {
+  if (!forceRefresh && schemaSupportCache && schemaSupportCache.expiresAt > now) {
     return schemaSupportCache.value;
   }
   const pool = createPool();
@@ -907,8 +907,9 @@ router.put('/direct/:id/messages/:messageId/actions', requirePermission('communi
   const action = req.body.action as MessageUserAction;
   const enabled = req.body.enabled;
   if (!Number.isSafeInteger(conversationId) || conversationId < 1 || !Number.isSafeInteger(messageId) || messageId < 1 || !['pin', 'favorite'].includes(action) || typeof enabled !== 'boolean') return res.status(400).json({ error: 'Ação de mensagem inválida.' });
-  const support = await getCommunicationSchemaSupport();
+  let support = await getCommunicationSchemaSupport();
   if (!await isDirectMember(conversationId, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  if (!support.hasMessageUserActionsTable) support = await getCommunicationSchemaSupport(true);
   if (!support.hasMessageUserActionsTable) return res.status(503).json({ error: 'Fixação e favoritos ainda não foram habilitados no banco. Aplique a migração da Central de Comunicação.' });
   const [message] = await db.select({ id: communicationDirectMessages.id }).from(communicationDirectMessages)
     .where(and(eq(communicationDirectMessages.id, messageId), eq(communicationDirectMessages.conversationId, conversationId), ...(support.directMessages.deletedAt ? [isNull(communicationDirectMessages.deletedAt)] : []))).limit(1);
@@ -921,9 +922,9 @@ router.put('/direct/:id/messages/:messageId', requirePermission('communications:
   const conversationId = Number(req.params.id), messageId = Number(req.params.messageId);
   const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
   if (!Number.isSafeInteger(conversationId) || conversationId < 1 || !Number.isSafeInteger(messageId) || messageId < 1 || !body || body.length > 4000) return res.status(400).json({ error: 'O texto deve ter entre 1 e 4.000 caracteres.' });
-  const support = await getCommunicationSchemaSupport();
-  const cols = support.directMessages;
+  let cols = (await getCommunicationSchemaSupport()).directMessages;
   if (!await isDirectMember(conversationId, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  if (!cols.editedAt) cols = (await getCommunicationSchemaSupport(true)).directMessages;
   if (!cols.editedAt) return res.status(503).json({ error: 'Edição de mensagens ainda não foi habilitada no banco. Aplique a migração da Central de Comunicação.' });
   const [message] = await db.select({
     id: communicationDirectMessages.id,
@@ -948,6 +949,7 @@ router.put('/direct/:id/messages/:messageId', requirePermission('communications:
     .returning(directMessageSelectCols(cols));
   if (!updated) return res.status(409).json({ error: 'A mensagem mudou ou não pode mais ser editada.' });
   await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'UPDATE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_DIRECT_MESSAGE_EDIT', conversationId, bodyLength: body.length } }, req);
+  emitCommunicationChange({ kind: 'direct', scopeId: conversationId, messageId });
   return res.json(publicMessage(updated));
 }));
 
@@ -1035,6 +1037,7 @@ router.delete('/direct/:id/messages/:messageId', requirePermission('communicatio
   if (audioPath) await deletePrivateFile(audioPath).catch((error) => console.error('Failed to remove deleted direct-message audio:', error));
   if (imagePath) await deletePrivateFile(imagePath).catch((error) => console.error('Failed to remove deleted direct-message image:', error));
   await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'DELETE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_DIRECT_MESSAGE', conversationId } }, req);
+  emitCommunicationChange({ kind: 'direct', scopeId: conversationId, messageId });
   return res.json({ success: true });
 }));
 
@@ -1113,6 +1116,7 @@ router.put('/direct/:id/messages/:messageId/drawing', requirePermission('communi
     entityId: String(messageId),
     details: { type: 'COMMUNICATION_DIRECT_DRAWING', conversationId, strokes: sanitized.strokes.length },
   }, req);
+  emitCommunicationChange({ kind: 'direct', scopeId: conversationId, messageId });
   return res.json(publicMessage(updated));
 }));
 
@@ -1221,6 +1225,7 @@ router.post('/direct/messages', requirePermission('communications:write'), allow
     );
     return { conversationId: conversation.id, message: publicMessage(message) };
   });
+  emitCommunicationChange({ kind: 'direct', scopeId: result.conversationId, messageId: result.message.id });
   return res.status(201).json(result);
 }));
 
@@ -1249,6 +1254,7 @@ router.post('/direct/:id/messages', requirePermission('communications:write'), a
       authorName: req.user!.name,
     },
   );
+  emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
   return res.status(201).json(publicMessage(message));
 }));
 
@@ -1302,6 +1308,7 @@ router.post('/direct/:id/audio', requirePermission('communications:write'), requ
         transcribed: Boolean(transcriptionText),
       },
     }, req);
+    emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(storedPath).catch(() => undefined); throw error; }
 }));
@@ -1354,6 +1361,7 @@ router.post('/direct/:id/image', requirePermission('communications:write'), requ
       entityId: String(message.id),
       details: { type: 'COMMUNICATION_DIRECT_IMAGE', conversationId: id, sizeBytes: req.body.length },
     }, req);
+    emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
     return res.status(201).json(publicMessage(message));
   } catch (error) {
     await deletePrivateFile(storedPath).catch(() => undefined);
@@ -1364,7 +1372,10 @@ router.post('/direct/:id/image', requirePermission('communications:write'), requ
 router.post('/direct/:id/attachment', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: 'application/octet-stream', limit: MAX_ATTACHMENT_BYTES }), asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Conversa inválida.' });
-  const cols = (await getCommunicationSchemaSupport()).directMessages;
+  let cols = (await getCommunicationSchemaSupport()).directMessages;
+  if (!cols.attachmentFileName || !cols.imageStoragePath || !cols.imageMimeType || !cols.attachmentType) {
+    cols = (await getCommunicationSchemaSupport(true)).directMessages;
+  }
   if (!cols.attachmentFileName || !cols.imageStoragePath || !cols.imageMimeType || !cols.attachmentType) return res.status(503).json({ error: 'Anexos ainda não foram habilitados no banco. Aplique a migração da Central de Comunicação.' });
   if (!await isDirectMember(id, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
   if (!Buffer.isBuffer(req.body)) return res.status(415).json({ error: 'Envie PDF, DOCX, XLSX, PPTX, CSV ou TXT de até 10 MB.' });
@@ -1379,6 +1390,7 @@ router.post('/direct/:id/attachment', requirePermission('communications:write'),
       imageStoragePath: path, imageMimeType: detected.mimeType, imageSizeBytes: req.body.length, retentionStatus: 'HOT',
     });
     await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'CREATE', entity: 'SYSTEM', entityId: String(message.id), details: { type: 'COMMUNICATION_DIRECT_FILE', conversationId: id, sizeBytes: req.body.length, extension: detected.extension } }, req);
+    emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(path).catch(() => undefined); throw error; }
 }));
@@ -1552,8 +1564,9 @@ router.put('/groups/:id/messages/:messageId/actions', requirePermission('communi
   const action = req.body.action as MessageUserAction;
   const enabled = req.body.enabled;
   if (!Number.isSafeInteger(groupId) || groupId < 1 || !Number.isSafeInteger(messageId) || messageId < 1 || !['pin', 'favorite'].includes(action) || typeof enabled !== 'boolean') return res.status(400).json({ error: 'Ação de mensagem inválida.' });
-  const support = await getCommunicationSchemaSupport();
+  let support = await getCommunicationSchemaSupport();
   if (!await isGroupMember(groupId, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
+  if (!support.hasMessageUserActionsTable) support = await getCommunicationSchemaSupport(true);
   if (!support.hasMessageUserActionsTable) return res.status(503).json({ error: 'Fixação e favoritos ainda não foram habilitados no banco. Aplique a migração da Central de Comunicação.' });
   const [message] = await db.select({ id: communicationMessages.id }).from(communicationMessages)
     .where(and(eq(communicationMessages.id, messageId), eq(communicationMessages.groupId, groupId), ...(support.groupMessages.deletedAt ? [isNull(communicationMessages.deletedAt)] : []))).limit(1);
@@ -1566,9 +1579,9 @@ router.put('/groups/:id/messages/:messageId', requirePermission('communications:
   const groupId = Number(req.params.id), messageId = Number(req.params.messageId);
   const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
   if (!Number.isSafeInteger(groupId) || groupId < 1 || !Number.isSafeInteger(messageId) || messageId < 1 || !body || body.length > 4000) return res.status(400).json({ error: 'O texto deve ter entre 1 e 4.000 caracteres.' });
-  const support = await getCommunicationSchemaSupport();
-  const cols = support.groupMessages;
+  let cols = (await getCommunicationSchemaSupport()).groupMessages;
   if (!await isGroupMember(groupId, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
+  if (!cols.editedAt) cols = (await getCommunicationSchemaSupport(true)).groupMessages;
   if (!cols.editedAt) return res.status(503).json({ error: 'Edição de mensagens ainda não foi habilitada no banco. Aplique a migração da Central de Comunicação.' });
   const [message] = await db.select({
     id: communicationMessages.id,
@@ -1594,6 +1607,7 @@ router.put('/groups/:id/messages/:messageId', requirePermission('communications:
     .returning(groupMessageSelectCols(cols));
   if (!updated) return res.status(409).json({ error: 'A mensagem mudou ou não pode mais ser editada.' });
   await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'UPDATE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_GROUP_MESSAGE_EDIT', groupId, bodyLength: body.length } }, req);
+  emitCommunicationChange({ kind: 'group', scopeId: groupId, messageId });
   return res.json(publicMessage(updated));
 }));
 
@@ -1681,6 +1695,7 @@ router.delete('/groups/:id/messages/:messageId', requirePermission('communicatio
   if (audioPath) await deletePrivateFile(audioPath).catch((error) => console.error('Failed to remove deleted group-message audio:', error));
   if (imagePath) await deletePrivateFile(imagePath).catch((error) => console.error('Failed to remove deleted group-message image:', error));
   await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'DELETE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_GROUP_MESSAGE', groupId } }, req);
+  emitCommunicationChange({ kind: 'group', scopeId: groupId, messageId });
   return res.json({ success: true });
 }));
 
@@ -1759,6 +1774,7 @@ router.put('/groups/:id/messages/:messageId/drawing', requirePermission('communi
     entityId: String(messageId),
     details: { type: 'COMMUNICATION_GROUP_DRAWING', groupId, strokes: sanitized.strokes.length },
   }, req);
+  emitCommunicationChange({ kind: 'group', scopeId: groupId, messageId });
   return res.json(publicMessage(updated));
 }));
 router.get('/groups/:id/members', asyncHandler(async (req, res) => {
@@ -1846,6 +1862,7 @@ router.post('/groups/:id/messages', requirePermission('communications:write'), a
       authorName: req.user!.name,
     },
   );
+  emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
   return res.status(201).json(publicMessage(message));
 }));
 router.post('/groups/:id/audio', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: 'audio/*', limit: MAX_AUDIO_BYTES }), asyncHandler(async (req, res) => {
@@ -1898,6 +1915,7 @@ router.post('/groups/:id/audio', requirePermission('communications:write'), requ
         transcribed: Boolean(transcriptionText),
       },
     }, req);
+    emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(storedPath).catch(() => undefined); throw error; }
 }));
@@ -1950,6 +1968,7 @@ router.post('/groups/:id/image', requirePermission('communications:write'), requ
       entityId: String(message.id),
       details: { type: 'COMMUNICATION_GROUP_IMAGE', groupId: id, sizeBytes: req.body.length },
     }, req);
+    emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
     return res.status(201).json(publicMessage(message));
   } catch (error) {
     await deletePrivateFile(storedPath).catch(() => undefined);
@@ -1960,7 +1979,10 @@ router.post('/groups/:id/image', requirePermission('communications:write'), requ
 router.post('/groups/:id/attachment', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: 'application/octet-stream', limit: MAX_ATTACHMENT_BYTES }), asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Grupo inválido.' });
-  const cols = (await getCommunicationSchemaSupport()).groupMessages;
+  let cols = (await getCommunicationSchemaSupport()).groupMessages;
+  if (!cols.attachmentFileName || !cols.imageStoragePath || !cols.imageMimeType || !cols.attachmentType) {
+    cols = (await getCommunicationSchemaSupport(true)).groupMessages;
+  }
   if (!cols.attachmentFileName || !cols.imageStoragePath || !cols.imageMimeType || !cols.attachmentType) return res.status(503).json({ error: 'Anexos ainda não foram habilitados no banco. Aplique a migração da Central de Comunicação.' });
   if (!await isGroupMember(id, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
   if (!Buffer.isBuffer(req.body)) return res.status(415).json({ error: 'Envie PDF, DOCX, XLSX, PPTX, CSV ou TXT de até 10 MB.' });
@@ -1975,6 +1997,7 @@ router.post('/groups/:id/attachment', requirePermission('communications:write'),
       imageStoragePath: path, imageMimeType: detected.mimeType, imageSizeBytes: req.body.length, retentionStatus: 'HOT',
     });
     await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'CREATE', entity: 'SYSTEM', entityId: String(message.id), details: { type: 'COMMUNICATION_GROUP_FILE', groupId: id, sizeBytes: req.body.length, extension: detected.extension } }, req);
+    emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(path).catch(() => undefined); throw error; }
 }));
