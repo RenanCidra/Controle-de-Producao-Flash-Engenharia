@@ -2629,10 +2629,11 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
     catch { setCopied(false); }
     setOpenMenuId(null);
   };
-  return <div ref={scrollerRef} aria-label="Mensagens da conversa" onScroll={event => { if (event.currentTarget.scrollTop < 220 && hasOlder && !loadingOlder) loadOlder(); }} className="relative min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 pb-5 sm:p-6">
+  return <div ref={scrollerRef} aria-label="Mensagens da conversa" aria-busy={loadingOlder || loadingSearch} onScroll={event => { if (event.currentTarget.scrollTop < 220 && hasOlder && !loadingOlder) loadOlder(); }} className="relative min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 pb-5 sm:p-6">
+    <div className="sr-only" aria-live="polite">{loadingSearch ? translateText('Pesquisando mensagens.') : loadingOlder ? translateText('Carregando mensagens anteriores.') : visibleMessages.length ? `${visibleMessages.length} ${translateText('mensagens carregadas')}` : translateText('Nenhuma mensagem nesta conversa.')}</div>
     {(loadingOlder || loadingSearch || hasOlder && !messages.length) && <div role="status" className="sticky top-1 z-10 mx-auto w-fit rounded-full bg-white px-3 py-1.5 text-[11px] text-slate-500 shadow">{loadingSearch ? translateText('Pesquisando todo o histórico…') : loadingOlder ? translateText('Carregando mensagens anteriores…') : ''}</div>}
     {copied && <div role="status" className="sticky top-1 z-10 mx-auto w-fit rounded-full bg-[#151C25] px-3 py-1.5 text-xs text-white shadow">Mensagem copiada</div>}
-    {!visibleMessages.length && !loadingOlder && !loadingSearch && <div className="m-auto max-w-xs px-5 py-10 text-center text-sm leading-6 text-slate-500">{query ? translateText('Nenhuma mensagem encontrada.') : translateText('Nenhuma mensagem ainda. Envie uma mensagem para iniciar a conversa.')}</div>}
+    {!visibleMessages.length && !loadingOlder && !loadingSearch && <div role="status" className="m-auto max-w-xs px-5 py-10 text-center text-sm leading-6 text-slate-500">{query ? translateText('Nenhuma mensagem encontrada.') : translateText('Nenhuma mensagem ainda. Envie uma mensagem para iniciar a conversa.')}</div>}
     {groupedMessages.map((dayGroup) => (
       <div key={dayGroup.dayKey} className="space-y-3">
         {dayGroup.label && (
