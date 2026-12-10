@@ -43,6 +43,7 @@ type Group = { id: number; name: string; sector: string; createdAt: string; unre
 type MessageReaction = { emoji: string; count: number; reactedByMe: boolean };
 type MessageReader = { userId: number; name: string; department: string | null; avatarUrl?: string | null; readAt: string };
 type Message = { id: number; body: string; authorUid: string; authorName: string; createdAt: string; editedAt?: string | null; replyToMessageId?: number | null; hasAudio?: boolean; audioDurationMs?: number | null; audioPreviewUrl?: string; transcriptionText?: string | null; retentionStatus?: string | null; hasImage?: boolean; hasFile?: boolean; attachmentType?: string | null; attachmentFileName?: string | null; imageMimeType?: string | null; imageSizeBytes?: number | null; drawingData?: DrawingOverlayData | null; imagePreviewUrl?: string; deletedAt?: string | null; reactions?: MessageReaction[]; readByCount?: number; recipientCount?: number; readBy?: MessageReader[] };
+type PendingTextMessage = { kind: 'group' | 'direct'; conversationId: number; body: string; replyToMessageId: number | null; clientMessageId: string; mentionedUserIds: number[]; createdAt: string };
 type DirectoryUser = { id: number; name: string; department: string | null; role?: string; avatarUrl?: string | null };
 type DirectConversation = {
   conversationId: number;
@@ -207,6 +208,20 @@ export const CommunicationsView: React.FC<{
   const canCreateOccurrences = (api.getUser()?.role || '') !== 'AUDITOR';
   const cacheScope = currentUser?.uid || api.getUser()?.uid || (localPreview ? 'local-preview' : 'anon');
   const currentUid = currentUser?.uid || api.getUser()?.uid || 'unknown';
+  const pendingTextStorageKey = `flash:communication-pending:${cacheScope}`;
+  const [pendingTextQueue, setPendingTextQueue] = useState<PendingTextMessage[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(pendingTextStorageKey) || '[]');
+      return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+    } catch { return []; }
+  });
+  const flushingPendingRef = useRef(false);
+  useEffect(() => {
+    try {
+      if (pendingTextQueue.length) localStorage.setItem(pendingTextStorageKey, JSON.stringify(pendingTextQueue));
+      else localStorage.removeItem(pendingTextStorageKey);
+    } catch { /* local storage may be unavailable */ }
+  }, [pendingTextQueue, pendingTextStorageKey]);
   const activeActionsConversationKey = selectedGroupId !== null
     ? `group:${selectedGroupId}`
     : selectedDirectId !== null
@@ -1574,9 +1589,19 @@ export const CommunicationsView: React.FC<{
     if (sendingMessage) return;
     const messageBody = body.trim();
     if (!messageBody) return;
-    const clientMessageId = typeof crypto.randomUUID === 'function'
+    const mentionedUserIds = directory.filter(user => messageBody.toLocaleLowerCase().includes(`@${user.name.toLocaleLowerCase()}`)).map(user => user.id);
+    const pendingTarget = selectedGroupId !== null
+      ? { kind: 'group' as const, conversationId: selectedGroupId }
+      : selectedDirectId !== null
+        ? { kind: 'direct' as const, conversationId: selectedDirectId }
+        : null;
+    const matchingPending = pendingTarget
+      ? pendingTextQueue.find(item => item.kind === pendingTarget.kind && item.conversationId === pendingTarget.conversationId && item.body === messageBody)
+      : null;
+    const clientMessageId = matchingPending?.clientMessageId || (typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    const removePending = () => { if (matchingPending) setPendingTextQueue(previous => previous.filter(item => item.clientMessageId !== matchingPending.clientMessageId)); };
     setSendingMessage(true);
     setError('');
     try {
@@ -1607,8 +1632,8 @@ export const CommunicationsView: React.FC<{
       if (selectedGroupId !== null) {
         const targetKey = `group:${selectedGroupId}`;
         pendingLatestScrollRef.current = targetKey;
-        const mentionedUserIds = directory.filter(user => messageBody.toLocaleLowerCase().includes(`@${user.name.toLocaleLowerCase()}`)).map(user => user.id);
         const created = await api.sendCommunicationMessage(selectedGroupId, messageBody, replyingTo?.id, clientMessageId, mentionedUserIds);
+        removePending();
         setBody('');
         setReplyingTo(null);
         const nextMessages = created?.id ? mergeMessages(messagesRef.current, [created]) : await api.getCommunicationMessages(selectedGroupId);
@@ -1619,8 +1644,8 @@ export const CommunicationsView: React.FC<{
       } else if (selectedDirectId !== null) {
         const targetKey = `direct:${selectedDirectId}`;
         pendingLatestScrollRef.current = targetKey;
-        const mentionedUserIds = directory.filter(user => messageBody.toLocaleLowerCase().includes(`@${user.name.toLocaleLowerCase()}`)).map(user => user.id);
         const created = await api.sendCommunicationDirectMessage(selectedDirectId, messageBody, replyingTo?.id, clientMessageId, mentionedUserIds);
+        removePending();
         setBody('');
         setReplyingTo(null);
         const nextMessages = created?.id ? mergeMessages(messagesRef.current, [created]) : await api.getCommunicationDirectMessages(selectedDirectId);
@@ -1629,7 +1654,6 @@ export const CommunicationsView: React.FC<{
         saveMessagesToCache(targetKey, nextMessages, hasOlderMessagesRef.current);
         await loadDirects();
       } else if (draftRecipient) {
-        const mentionedUserIds = directory.filter(user => messageBody.toLocaleLowerCase().includes(`@${user.name.toLocaleLowerCase()}`)).map(user => user.id);
         const started = await api.startCommunicationDirectMessage(draftRecipient.id, messageBody, clientMessageId, mentionedUserIds);
         const targetKey = `direct:${started.conversationId}`;
         loadedConversationRef.current = targetKey;
@@ -1644,9 +1668,35 @@ export const CommunicationsView: React.FC<{
         saveMessagesToCache(targetKey, nextMessages, false);
         await loadDirects();
       }
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) {
+      if (pendingTarget) {
+        setPendingTextQueue(previous => previous.some(item => item.clientMessageId === clientMessageId) ? previous : [...previous, { ...pendingTarget, body: messageBody, replyToMessageId: replyingTo?.id ?? null, clientMessageId, mentionedUserIds, createdAt: new Date().toISOString() }].slice(-20));
+      }
+      setError(e.message || 'Não foi possível enviar a mensagem.');
+    }
     finally { setSendingMessage(false); }
   };
+
+  const flushPendingMessages = useCallback(async () => {
+    if (flushingPendingRef.current || !pendingTextQueue.length || !navigator.onLine || localPreview) return;
+    flushingPendingRef.current = true;
+    try {
+      for (const item of pendingTextQueue) {
+        try {
+          if (item.kind === 'group') await api.sendCommunicationMessage(item.conversationId, item.body, item.replyToMessageId, item.clientMessageId, item.mentionedUserIds);
+          else await api.sendCommunicationDirectMessage(item.conversationId, item.body, item.replyToMessageId, item.clientMessageId, item.mentionedUserIds);
+          setPendingTextQueue(previous => previous.filter(candidate => candidate.clientMessageId !== item.clientMessageId));
+        } catch { break; }
+      }
+      void loadMessages('poll');
+    } finally { flushingPendingRef.current = false; }
+  }, [pendingTextQueue, localPreview, loadMessages]);
+  useEffect(() => {
+    const retry = () => { void flushPendingMessages(); };
+    window.addEventListener('online', retry);
+    if (navigator.onLine) retry();
+    return () => window.removeEventListener('online', retry);
+  }, [flushPendingMessages]);
 
   const toggleMessageReaction = async (message: Message, emoji: string) => {
     const groupId = selectedGroupId;
