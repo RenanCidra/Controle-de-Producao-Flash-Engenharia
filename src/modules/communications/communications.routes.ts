@@ -65,9 +65,11 @@ router.get('/events', asyncHandler(async (req, res) => {
     if (heartbeat) clearInterval(heartbeat);
     unsubscribe();
   };
-  const sendEvent = () => { if (!closed) res.write('event: messages-changed\ndata: {}\n\n'); };
+  const sendEvent = (event: { eventId?: number; messageId: number; eventType?: string }) => {
+    if (!closed) res.write(`event: messages-changed\ndata: ${JSON.stringify({ eventId: event.eventId, messageId: event.messageId, eventType: event.eventType })}\n\n`);
+  };
   unsubscribe = subscribeToCommunicationChanges((event) => {
-    if ((groupId !== null && event.kind === 'group' && event.scopeId === groupId) || (directId !== null && event.kind === 'direct' && event.scopeId === directId)) sendEvent();
+    if ((groupId !== null && event.kind === 'group' && event.scopeId === groupId) || (directId !== null && event.kind === 'direct' && event.scopeId === directId)) sendEvent(event);
   });
   membershipCheck = setInterval(() => {
     void (groupId !== null ? isGroupMember(groupId, req.user!.userId) : isDirectMember(directId!, req.user!.userId))

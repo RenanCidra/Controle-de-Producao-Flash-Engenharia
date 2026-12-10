@@ -894,7 +894,8 @@ class ApiService {
           buffer = buffer.slice(separator + 2);
           if (block.split('\n').some(line => line.trim() === 'event: messages-changed')) {
             const dataLine = block.split('\n').find(line => line.startsWith('data:'));
-            const payload = dataLine ? JSON.parse(dataLine.slice(5).trim() || '{}') : {};
+            let payload: { eventId?: number } = {};
+            try { payload = dataLine ? JSON.parse(dataLine.slice(5).trim() || '{}') : {}; } catch { /* polling fallback handles malformed SSE data */ }
             onChange(Number.isSafeInteger(payload.eventId) ? payload.eventId : undefined);
           }
           separator = buffer.indexOf('\n\n');

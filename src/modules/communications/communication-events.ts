@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { createPool } from '../../db/index.ts';
 
-export type CommunicationChange = { kind: 'group' | 'direct'; scopeId: number; messageId: number };
+export type CommunicationChange = { kind: 'group' | 'direct'; scopeId: number; messageId: number; eventId?: number; eventType?: string };
 type Subscriber = (event: CommunicationChange) => void;
 
 const subscribers = new Set<Subscriber>();
