@@ -13,6 +13,7 @@ import {
   LoaderCircle,
   MessageSquareText,
   MoreVertical,
+  PenLine,
   Pin,
   RefreshCw,
   Reply,
@@ -30,7 +31,9 @@ import type { DrawingOverlayData } from '../api.ts';
 import { translateText } from '../i18n/index.ts';
 import { renderImageUrlToPngBlob } from '../lib/image-editor.ts';
 import { DrawingOverlaySvg } from './DrawingOverlaySvg.tsx';
+import { CommunicationActionButton } from './CommunicationActionButton.tsx';
 import { EmojiPicker } from './EmojiPicker.tsx';
+import { ImageAnnotationModal } from './ImageAnnotationModal.tsx';
 
 export interface MediaLightboxReaction {
   emoji: string;
@@ -60,6 +63,7 @@ interface MediaGalleryLightboxProps {
   pinnedId?: number | null;
   favoriteIds?: number[];
   canConvert?: boolean;
+  canEditImages?: boolean;
   onClose: () => void;
   onLocateMessage?: (messageId: number) => void;
   onReply?: (messageId: number) => void;
@@ -71,6 +75,7 @@ interface MediaGalleryLightboxProps {
   onConvertToOccurrence?: (messageId: number) => void;
   onAskAssistant?: (messageId: number) => void;
   onDelete?: (messageId: number) => void;
+  onSaveDrawing?: (messageId: number, drawingData: DrawingOverlayData) => Promise<void>;
 }
 
 const MIN_ZOOM = 1;
@@ -113,6 +118,7 @@ export const MediaGalleryLightbox: React.FC<MediaGalleryLightboxProps> = ({
   pinnedId = null,
   favoriteIds = [],
   canConvert = false,
+  canEditImages = false,
   onClose,
   onLocateMessage,
   onReply,
@@ -124,6 +130,7 @@ export const MediaGalleryLightbox: React.FC<MediaGalleryLightboxProps> = ({
   onConvertToOccurrence,
   onAskAssistant,
   onDelete,
+  onSaveDrawing,
 }) => {
   const [activeId, setActiveId] = useState<number | null>(initialMessageId);
   const [zoom, setZoom] = useState(1);
@@ -132,6 +139,7 @@ export const MediaGalleryLightbox: React.FC<MediaGalleryLightboxProps> = ({
   const [reactionPopoverOpen, setReactionPopoverOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [annotationOpen, setAnnotationOpen] = useState(false);
 
   const [urlMap, setUrlMap] = useState<Record<number, string>>({});
   const [loadingMap, setLoadingMap] = useState<Record<number, boolean>>({});
@@ -367,6 +375,7 @@ export const MediaGalleryLightbox: React.FC<MediaGalleryLightboxProps> = ({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (annotationOpen) return;
         e.preventDefault();
         if (moreMenuOpen) {
           setMoreMenuOpen(false);
@@ -410,7 +419,7 @@ export const MediaGalleryLightbox: React.FC<MediaGalleryLightboxProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, moreMenuOpen, reactionPopoverOpen, zoom, activeIndex, items.length, applyZoom, goToIndex, onClose]);
+  }, [open, moreMenuOpen, reactionPopoverOpen, annotationOpen, zoom, activeIndex, items.length, applyZoom, goToIndex, onClose]);
 
   const handleDownload = async () => {
     if (!activeItem || !activeUrl) return;
@@ -585,6 +594,7 @@ export const MediaGalleryLightbox: React.FC<MediaGalleryLightboxProps> = ({
   const totalReactionsCount = activeItem?.reactions?.reduce((sum, r) => sum + (r.count || 0), 0) || 0;
 
   return (
+    <>
     <AnimatePresence>
       {open && activeItem && (
         <motion.div
@@ -824,6 +834,18 @@ export const MediaGalleryLightbox: React.FC<MediaGalleryLightboxProps> = ({
               </div>
 
               {/* Compact primary actions shared on Mobile & Desktop */}
+              {canEditImages && onSaveDrawing && (
+                <CommunicationActionButton
+                  iconOnly
+                  label={translateText('Editar imagem')}
+                  onClick={() => setAnnotationOpen(true)}
+                  disabled={!activeUrl}
+                  className="rounded-full"
+                >
+                  <PenLine size={18} />
+                </CommunicationActionButton>
+              )}
+
               <button
                 type="button"
                 disabled={!activeUrl}
@@ -1362,5 +1384,16 @@ export const MediaGalleryLightbox: React.FC<MediaGalleryLightboxProps> = ({
         </motion.div>
       )}
     </AnimatePresence>
+    <ImageAnnotationModal
+      open={annotationOpen && Boolean(activeItem && activeUrl)}
+      imageUrl={activeUrl}
+      initialDrawing={activeItem?.drawingData}
+      title={translateText('Editar imagem da conversa')}
+      onClose={() => setAnnotationOpen(false)}
+      onSave={activeItem && onSaveDrawing
+        ? (drawingData) => onSaveDrawing(activeItem.id, drawingData)
+        : undefined}
+    />
+    </>
   );
 };

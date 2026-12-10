@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUpRight, Circle, Copy, Download, Eye, EyeOff, PenLine, RotateCcw, Save, Trash2, Type, X, ZoomIn, ZoomOut,
+  ArrowUpRight, Circle, Copy, Download, Eye, EyeOff, Highlighter, PenLine, RectangleHorizontal, RotateCcw, Save, Trash2, Type, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import type { DrawingOverlayData, DrawingPoint, DrawingStroke, DrawingTool } from '../api.ts';
 import { translateText } from '../i18n/index.ts';
 import { renderImageUrlToPngBlob } from '../lib/image-editor.ts';
+import { CommunicationActionButton } from './CommunicationActionButton.tsx';
 import { DrawingOverlaySvg } from './DrawingOverlaySvg.tsx';
 
 interface ImageAnnotationModalProps {
@@ -134,8 +135,8 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
     activePointerIdRef.current = event.pointerId;
     const id = `st-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-    if (tool === 'pen') {
-      setDraftStroke({ id, tool: 'pen', color, width: 0.006, points: [pt] });
+    if (tool === 'pen' || tool === 'highlighter') {
+      setDraftStroke({ id, tool, color, width: tool === 'highlighter' ? 0.025 : 0.006, points: [pt] });
     } else {
       setDraftStroke({ id, tool, color, width: 0.006, start: pt, end: pt });
     }
@@ -152,7 +153,7 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
     event.preventDefault();
     const pt = getNormalizedPoint(event.clientX, event.clientY);
 
-    if (draftStroke.tool === 'pen') {
+    if (draftStroke.tool === 'pen' || draftStroke.tool === 'highlighter') {
       const prevPoints = draftStroke.points || [];
       const last = prevPoints[prevPoints.length - 1];
       if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.003) return;
@@ -180,7 +181,7 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
     const finalStroke = draftStroke;
     setDraftStroke(null);
 
-    if (finalStroke.tool === 'arrow' || finalStroke.tool === 'circle') {
+    if (finalStroke.tool === 'arrow' || finalStroke.tool === 'circle' || finalStroke.tool === 'rect') {
       const dx = (finalStroke.end?.x || 0) - (finalStroke.start?.x || 0);
       const dy = (finalStroke.end?.y || 0) - (finalStroke.start?.y || 0);
       if (Math.hypot(dx, dy) < 0.01) return;
@@ -233,7 +234,7 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
   return (
     <div
       data-theme-preserve="dark"
-      className="fixed inset-0 z-[110] flex flex-col bg-[#0D1117]/95 text-[#F0F6FC] backdrop-blur-sm"
+      className="fixed inset-0 z-[130] flex flex-col bg-[#0D1117]/95 text-[#F0F6FC] backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label={translateText(title)}
@@ -363,34 +364,35 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
 
       {/* Drawing tools bar */}
       {!readOnly && (
-        <div className="flex flex-wrap items-center justify-center gap-2 border-b border-slate-800 bg-slate-900/80 px-3 py-2">
-          <div className="flex items-center gap-1 rounded-lg bg-slate-800 p-1">
+        <div className="flex w-full shrink-0 items-center gap-2 overflow-x-auto overscroll-x-contain border-b border-slate-800 bg-slate-900/80 px-3 py-2">
+          <div className="flex shrink-0 items-center gap-1 rounded-lg bg-slate-800 p-1">
             {(
               [
                 { id: 'pen', label: 'Caneta', Icon: PenLine },
+                { id: 'highlighter', label: 'Marca-texto', Icon: Highlighter },
                 { id: 'arrow', label: 'Seta', Icon: ArrowUpRight },
+                { id: 'rect', label: 'Retângulo', Icon: RectangleHorizontal },
                 { id: 'circle', label: 'Círculo', Icon: Circle },
                 { id: 'text', label: 'Texto', Icon: Type },
               ] as const
             ).map(({ id, label, Icon }) => (
-              <button
+              <CommunicationActionButton
                 key={id}
                 type="button"
+                label={translateText(label)}
+                aria-label={translateText(label)}
+                selected={tool === id}
                 onClick={() => {
                   setTool(id);
                   setShowOriginalOnly(false);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
-                  tool === id ? 'bg-[#FFAA00] text-[#151C25]' : 'text-slate-300 hover:bg-slate-700'
-                }`}
               >
                 <Icon size={14} />
-                <span>{translateText(label)}</span>
-              </button>
+              </CommunicationActionButton>
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-2.5 py-1.5">
+          <div className="flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-800 px-2.5 py-1.5">
             {PALETTE.map((item) => (
               <button
                 key={item.hex}
@@ -406,7 +408,7 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               disabled={!strokes.length || saving}
@@ -482,7 +484,7 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
                 setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
               }
             }}
-            className="block max-h-[76dvh] max-w-[94vw] object-contain"
+            className="block max-h-[calc(100dvh-13rem)] max-w-[94vw] object-contain sm:max-h-[calc(100dvh-11rem)]"
           />
           <DrawingOverlaySvg
             drawingData={displayedOverlay}

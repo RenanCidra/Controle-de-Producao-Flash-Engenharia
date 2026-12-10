@@ -1644,6 +1644,26 @@ export const CommunicationsView: React.FC<{
     }
   };
 
+  const saveMessageDrawing = async (messageId: number, drawingData: DrawingOverlayData) => {
+    const groupId = selectedGroupId;
+    const directId = selectedDirectId;
+    if (groupId === null && directId === null) throw new Error(translateText('Abra uma conversa antes de salvar a edição.'));
+
+    if (!localPreview) {
+      if (groupId !== null) await api.saveCommunicationGroupDrawing(groupId, messageId, drawingData);
+      else if (directId !== null) await api.saveCommunicationDirectDrawing(directId, messageId, drawingData);
+    }
+
+    const updated = { ...drawingData, updatedAt: drawingData.updatedAt || new Date().toISOString() };
+    const patchDrawing = (item: Message): Message => item.id === messageId ? { ...item, drawingData: updated } : item;
+    const nextMessages = messagesRef.current.map(patchDrawing);
+    messagesRef.current = nextMessages;
+    setMessages(nextMessages);
+    setSearchResults((previous) => previous.map(patchDrawing));
+    const targetKey = groupId !== null ? `group:${groupId}` : `direct:${directId}`;
+    saveMessagesToCache(targetKey, nextMessages, hasOlderMessagesRef.current);
+  };
+
   const visibleOccurrences = useMemo(
     () => occurrences.filter((occ) => {
       const q = search.trim().toLowerCase();
@@ -2239,6 +2259,7 @@ export const CommunicationsView: React.FC<{
       pinnedId={messageActions.pinnedId}
       favoriteIds={messageActions.favoriteIds}
       canConvert={canCreateOccurrences}
+      canEditImages={localPreview || api.getUser()?.role !== 'AUDITOR'}
       onClose={() => setLightboxMessageId(null)}
       onLocateMessage={locateMessageInChat}
       onReply={(messageId) => {
@@ -2283,6 +2304,7 @@ export const CommunicationsView: React.FC<{
         const match = displayedMessages.find((item) => item.id === messageId) || messagesRef.current.find((item) => item.id === messageId);
         if (match) setMessageToDelete(match);
       }}
+      onSaveDrawing={saveMessageDrawing}
     />
   </section>;
 };

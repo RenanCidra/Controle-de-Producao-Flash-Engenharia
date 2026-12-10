@@ -1483,7 +1483,7 @@ export interface Employee {
   linkedUserAvatar?: string | null;
 }
 
-export type DrawingTool = 'pen' | 'arrow' | 'circle' | 'text';
+export type DrawingTool = 'pen' | 'highlighter' | 'arrow' | 'rect' | 'circle' | 'text';
 
 export interface DrawingPoint {
   x: number;

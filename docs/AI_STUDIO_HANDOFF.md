@@ -2,6 +2,13 @@
 
 **Estado revisado em 2026-11-04.** O código do repositório inclui autenticação interna e bootstrap protegido, alteração da própria senha, preferências de perfil armazenadas no navegador, auditoria paginada, consultas operacionais sem valores demonstrativos e uma API Protheus simulada localmente. Isso não significa que a instalação ativa esteja conectada ao Protheus real ou que as migrações tenham sido aplicadas no ambiente de destino. Consulte os documentos de arquitetura e primeiro acesso antes de operar.
 
+### Edição de imagens na Central (2026-12-10)
+
+- O visualizador de imagens da Central agora abre o `ImageAnnotationModal` já reutilizado em outras áreas, por meio de um botão de edição no cabeçalho. O editor mantém o original intacto e persiste somente a camada de traços sobreposta; copiar/baixar pode renderizar essa camada na imagem exportada.
+- As ferramentas incluem caneta, marca-texto, seta, retângulo, círculo, texto e zoom. `CommunicationActionButton` centraliza os estados visuais, foco acessível, rótulos e variantes dos controles de ferramenta usados no editor e na galeria.
+- A API autenticada grava a camada usando os endpoints de desenho já existentes para conversas diretas e grupos; a validação compartilhada restringe tipos, coordenadas, espessura e volume de anotações. Não é necessário criar migração de banco: os endpoints já gravavam `drawing_data`.
+- A prévia local atualiza a mensagem e seu cache no navegador sem fazer chamadas de gravação ao backend.
+
 ### Assistente Flash — resposta e estado de atividade (2026-11-04)
 
 - O indicador de espera mostra etapas orientadas pela pergunta: consulta de OP com o identificador, dados do espelho/produção, cálculo, orientação no sistema ou tratamento de áudio. As etapas progridem suavemente a cada 2,2 s enquanto a chamada está pendente; só aparecem após 120 ms para evitar flashes em respostas rápidas. Há traduções pt-BR, en-US e es-ES, animação de pontos e semântica `role=status`/`aria-live="polite"`.

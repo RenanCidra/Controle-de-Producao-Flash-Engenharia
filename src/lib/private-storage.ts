@@ -48,7 +48,7 @@ function getGcsClient(): Storage {
   return gcsClient;
 }
 
-export type DrawingTool = 'pen' | 'arrow' | 'circle' | 'text';
+export type DrawingTool = 'pen' | 'highlighter' | 'arrow' | 'rect' | 'circle' | 'text';
 
 export interface DrawingPoint {
   x: number;
@@ -314,7 +314,7 @@ export function validateDrawingData(input: unknown): DrawingOverlayData {
     }
     const item = rawStroke as Record<string, unknown>;
     const tool = typeof item.tool === 'string' ? item.tool.trim() : '';
-    if (!['pen', 'arrow', 'circle', 'text'].includes(tool)) {
+    if (!['pen', 'highlighter', 'arrow', 'rect', 'circle', 'text'].includes(tool)) {
       throw new MediaValidationError(`Ferramenta de desenho não suportada: ${tool || 'desconhecida'}.`);
     }
     const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : `stroke-${index + 1}`;
@@ -327,20 +327,20 @@ export function validateDrawingData(input: unknown): DrawingOverlayData {
     }
     const width = Math.round(rawWidth * 10000) / 10000;
 
-    if (tool === 'pen') {
+    if (tool === 'pen' || tool === 'highlighter') {
       if (!Array.isArray(item.points) || item.points.length < 1 || item.points.length > 1000) {
         throw new MediaValidationError('Traço livre de caneta inválido.');
       }
       return {
         id,
-        tool: 'pen',
+        tool,
         color,
         width,
         points: item.points.map((pt, ptIdx) => parsePoint(pt, `pen[${index}].points[${ptIdx}]`)),
       };
     }
 
-    if (tool === 'arrow' || tool === 'circle') {
+    if (tool === 'arrow' || tool === 'rect' || tool === 'circle') {
       return {
         id,
         tool,
