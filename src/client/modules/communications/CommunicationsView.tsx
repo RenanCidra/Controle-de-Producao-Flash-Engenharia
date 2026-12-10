@@ -126,6 +126,7 @@ export const CommunicationsView: React.FC<{
   const [messages, setMessages] = useState<Message[]>([]);
   const messagesRef = useRef<Message[]>([]);
   const pendingReactionsRef = useRef(new Set<string>());
+  const pendingMessageActionsRef = useRef(new Set<string>());
   const previewAudioUrlsRef = useRef<string[]>([]);
   const [body, setBody] = useState('');
   const [pendingImageFiles, setPendingImageFiles] = useState<File[] | null>(null);
@@ -196,12 +197,57 @@ export const CommunicationsView: React.FC<{
     : selectedDirectId !== null
       ? `direct:${selectedDirectId}`
       : 'draft';
-  const [messageActions, setMessageActions] = useState<LocalMessageActions>(() =>
-    readLocalMessageActions(currentUid, activeActionsConversationKey),
-  );
+  const [messageActions, setMessageActions] = useState<LocalMessageActions>(() => localPreview
+    ? readLocalMessageActions(currentUid, activeActionsConversationKey)
+    : { pinnedId: null, favoriteIds: [] });
   useEffect(() => {
-    setMessageActions(readLocalMessageActions(currentUid, activeActionsConversationKey));
-  }, [currentUid, activeActionsConversationKey]);
+    let cancelled = false;
+    let timer: number | null = null;
+    let inFlight = false;
+    if (localPreview) {
+      setMessageActions(readLocalMessageActions(currentUid, activeActionsConversationKey));
+      return () => { cancelled = true; };
+    }
+    setMessageActions({ pinnedId: null, favoriteIds: [] });
+    const schedule = () => {
+      if (cancelled || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      timer = window.setTimeout(refresh, 15000);
+    };
+    const refresh = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      inFlight = true;
+      try {
+        const actions = selectedGroupId !== null
+          ? await api.getCommunicationGroupMessageActions(selectedGroupId)
+          : selectedDirectId !== null
+            ? await api.getCommunicationDirectMessageActions(selectedDirectId)
+            : { pinnedId: null, favoriteIds: [] };
+        if (!cancelled) setMessageActions(actions);
+      } catch { /* Keep the last known actions while the backend is unavailable. */ }
+      finally { inFlight = false; schedule(); }
+    };
+    const refreshWhenAvailable = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) {
+        if (timer !== null) window.clearTimeout(timer);
+        timer = null;
+        return;
+      }
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      void refresh();
+    };
+    void refresh();
+    document.addEventListener('visibilitychange', refreshWhenAvailable);
+    window.addEventListener('online', refreshWhenAvailable);
+    window.addEventListener('offline', refreshWhenAvailable);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshWhenAvailable);
+      window.removeEventListener('online', refreshWhenAvailable);
+      window.removeEventListener('offline', refreshWhenAvailable);
+    };
+  }, [currentUid, activeActionsConversationKey, localPreview, selectedGroupId, selectedDirectId]);
   useEffect(() => () => {
     if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
   }, []);
@@ -211,18 +257,36 @@ export const CommunicationsView: React.FC<{
       window.localStorage.setItem(messageActionsStorageKey(currentUid, activeActionsConversationKey), JSON.stringify(next));
     } catch { /* Browser storage can be disabled. */ }
   }, [currentUid, activeActionsConversationKey]);
-  const togglePinnedMessageId = useCallback((messageId: number) => {
-    saveMessageActions({
-      ...messageActions,
-      pinnedId: messageActions.pinnedId === messageId ? null : messageId,
-    });
-  }, [messageActions, saveMessageActions]);
-  const toggleFavoriteMessageId = useCallback((messageId: number) => {
-    const favoriteIds = messageActions.favoriteIds.includes(messageId)
-      ? messageActions.favoriteIds.filter((id) => id !== messageId)
-      : [...messageActions.favoriteIds, messageId];
-    saveMessageActions({ ...messageActions, favoriteIds });
-  }, [messageActions, saveMessageActions]);
+  const toggleMessageUserAction = useCallback(async (messageId: number, action: 'pin' | 'favorite') => {
+    const actionKey = `${activeActionsConversationKey}:${messageId}:${action}`;
+    if (pendingMessageActionsRef.current.has(actionKey)) return;
+    pendingMessageActionsRef.current.add(actionKey);
+    const enabled = action === 'pin'
+      ? messageActions.pinnedId !== messageId
+      : !messageActions.favoriteIds.includes(messageId);
+    const next = action === 'pin'
+      ? { ...messageActions, pinnedId: enabled ? messageId : null }
+      : { ...messageActions, favoriteIds: enabled ? [...messageActions.favoriteIds, messageId] : messageActions.favoriteIds.filter((id) => id !== messageId) };
+    try {
+      if (localPreview) {
+        saveMessageActions(next);
+        return;
+      }
+      const actions = selectedGroupId !== null
+        ? await api.setCommunicationGroupMessageAction(selectedGroupId, messageId, action, enabled)
+        : selectedDirectId !== null
+          ? await api.setCommunicationDirectMessageAction(selectedDirectId, messageId, action, enabled)
+          : next;
+      setMessageActions(actions);
+      setError('');
+    } catch (e: any) {
+      setError(e?.message || 'Não foi possível salvar esta preferência da mensagem.');
+    } finally {
+      pendingMessageActionsRef.current.delete(actionKey);
+    }
+  }, [activeActionsConversationKey, messageActions, localPreview, saveMessageActions, selectedGroupId, selectedDirectId]);
+  const togglePinnedMessageId = useCallback((messageId: number) => { void toggleMessageUserAction(messageId, 'pin'); }, [toggleMessageUserAction]);
+  const toggleFavoriteMessageId = useCallback((messageId: number) => { void toggleMessageUserAction(messageId, 'favorite'); }, [toggleMessageUserAction]);
   const selectedConversation = assistantActive || selectedGroupId !== null || selectedDirectId !== null || draftRecipient !== null || selectedOccurrenceId !== null;
   const contactDetailsOpen = conversationInfoOpen && profileUser !== null;
   const groupDetailsOpen = conversationInfoOpen && selectedGroupId !== null && profileUser === null;
@@ -2274,14 +2338,14 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
                   </AnimatePresence>
                   <MessageMenuItem icon={<Forward size={15}/>} label="Encaminhar" onClick={() => { onForward(message); setOpenMenuId(null); }} />
                   {canConvert && !message.hasAudio && <MessageMenuItem icon={<AlertTriangle size={15}/>} label="Transformar em ocorrência" onClick={() => { onConvertToOccurrence(message); setOpenMenuId(null); }} />}
-                  <MessageMenuItem icon={<Pin size={15}/>} label={messageActions.pinnedId === message.id ? 'Desafixar mensagem' : 'Fixar mensagem'} onClick={() => { togglePinned(message); setOpenMenuId(null); }} />
+                  <MessageMenuItem icon={<Pin size={15}/>} label={messageActions.pinnedId === message.id ? 'Desafixar para você' : 'Fixar para você'} onClick={() => { togglePinned(message); setOpenMenuId(null); }} />
                   <MessageMenuItem icon={<Sparkles size={15}/>} label="Perguntar ao Assistente Flash" onClick={() => openAssistantWithMessage(message)} />
                   <MessageMenuItem icon={<Star size={15} className={messageActions.favoriteIds.includes(message.id) ? 'fill-current text-amber-300' : ''}/>} label={messageActions.favoriteIds.includes(message.id) ? 'Remover dos favoritos' : 'Favoritar mensagem'} onClick={() => { toggleFavorite(message); setOpenMenuId(null); }} />
                   {own && <div className="my-1 border-t border-white/10 pt-1"><MessageMenuItem destructive icon={<Trash2 size={15}/>} label="Apagar para todos" onClick={() => { onDelete(message); setOpenMenuId(null); }} /></div>}
                 </>}
               </motion.div>}
             </AnimatePresence>
-            <div className="mb-1 flex min-h-8 items-center gap-2"><p className="min-w-0 truncate text-[10px] font-semibold text-[#916B19]">{message.authorName}</p>{messageActions.pinnedId === message.id && <span title={translateText('Fixada neste dispositivo')} className="inline-flex shrink-0 items-center gap-0.5 text-[9px] text-slate-500"><Pin size={10}/>{translateText('Fixada')}</span>}<button type="button" data-message-action-trigger aria-haspopup="menu" onClick={event => toggleMenu(event, message.id)} aria-label={translateText('Ações da mensagem')} title={translateText('Ações da mensagem')} aria-expanded={openMenuId === message.id} className={`ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${openMenuId === message.id ? 'border-amber-500 bg-amber-100 text-[#573900]' : 'border-slate-300 bg-white/90 text-slate-600 hover:border-amber-500 hover:bg-amber-50 hover:text-[#573900] md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100'}`}><ChevronDown className={`transition-transform ${openMenuId === message.id && menuAbove ? 'rotate-180' : ''}`} size={18}/></button></div>
+            <div className="mb-1 flex min-h-8 items-center gap-2"><p className="min-w-0 truncate text-[10px] font-semibold text-[#916B19]">{message.authorName}</p>{messageActions.pinnedId === message.id && <span title={translateText('Fixada para você')} className="inline-flex shrink-0 items-center gap-0.5 text-[9px] text-slate-500"><Pin size={10}/>{translateText('Fixada')}</span>}<button type="button" data-message-action-trigger aria-haspopup="menu" onClick={event => toggleMenu(event, message.id)} aria-label={translateText('Ações da mensagem')} title={translateText('Ações da mensagem')} aria-expanded={openMenuId === message.id} className={`ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${openMenuId === message.id ? 'border-amber-500 bg-amber-100 text-[#573900]' : 'border-slate-300 bg-white/90 text-slate-600 hover:border-amber-500 hover:bg-amber-50 hover:text-[#573900] md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100'}`}><ChevronDown className={`transition-transform ${openMenuId === message.id && menuAbove ? 'rotate-180' : ''}`} size={18}/></button></div>
             {message.replyToMessageId && <div data-message-quote className="mb-2 border-l-2 border-[#D97706] bg-[#E9EEF4] px-2.5 py-1.5"><p className="text-[10px] font-semibold text-[#916B19]">{quoted?.authorName || 'Mensagem anterior'}</p><p className="line-clamp-2 whitespace-pre-wrap break-words text-xs text-slate-600">{quoted?.body || 'Conteúdo fora do histórico carregado'}</p></div>}
             {(message.imagePreviewUrl || (message.hasImage && !message.deletedAt && message.retentionStatus !== 'DELETED')) && (
               <div className="mb-1.5">

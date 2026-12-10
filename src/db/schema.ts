@@ -611,6 +611,22 @@ export const communicationMessageReactions = pgTable("communication_message_reac
   index("communication_message_reactions_direct_idx").on(table.directMessageId),
 ]);
 
+export const communicationMessageUserActions = pgTable("communication_message_user_actions", {
+  id: serial("id").primaryKey(),
+  groupMessageId: integer("group_message_id").references(() => communicationMessages.id, { onDelete: "cascade" }),
+  directMessageId: integer("direct_message_id").references(() => communicationDirectMessages.id, { onDelete: "cascade" }),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  isPinned: boolean("is_pinned").notNull().default(false),
+  isFavorite: boolean("is_favorite").notNull().default(false),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => [
+  check("communication_message_user_actions_target_check", sql`(${table.groupMessageId} IS NOT NULL AND ${table.directMessageId} IS NULL) OR (${table.groupMessageId} IS NULL AND ${table.directMessageId} IS NOT NULL)`),
+  check("communication_message_user_actions_nonempty_check", sql`${table.isPinned} OR ${table.isFavorite}`),
+  uniqueIndex("communication_message_user_actions_group_unique").on(table.groupMessageId, table.userId).where(sql`${table.groupMessageId} IS NOT NULL`),
+  uniqueIndex("communication_message_user_actions_direct_unique").on(table.directMessageId, table.userId).where(sql`${table.directMessageId} IS NOT NULL`),
+  index("communication_message_user_actions_user_idx").on(table.userId),
+]);
+
 // Legacy private media table retained read/delete-only for safe incremental migration out of Postgres.
 export const privateMediaObjects = pgTable("private_media_objects", {
   id: serial("id").primaryKey(),

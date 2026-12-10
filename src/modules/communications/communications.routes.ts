@@ -2,7 +2,7 @@ import express, { Router, type Request, type RequestHandler, type Response, type
 import { randomUUID } from 'node:crypto';
 import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, lt, ne, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { createPool, db, withDbRetry } from '../../db/index.ts';
-import { communicationDirectConversations, communicationDirectMembers, communicationDirectMessages, communicationGroupMembers, communicationGroups, communicationMessages, communicationMessageReactions, users } from '../../db/schema.ts';
+import { communicationDirectConversations, communicationDirectMembers, communicationDirectMessages, communicationGroupMembers, communicationGroups, communicationMessages, communicationMessageReactions, communicationMessageUserActions, users } from '../../db/schema.ts';
 import { requirePermission } from '../../middleware/access-control.ts';
 import type { AuthenticatedRequest } from '../../middleware/auth.middleware.ts';
 import { allowBodyFields } from '../../middleware/request-protection.ts';
@@ -78,6 +78,7 @@ type CommunicationSchemaSupport = {
   groupMembersLastReadAt: boolean;
   groupMembersHistoryClearedAt: boolean;
   hasReactionsTable: boolean;
+  hasMessageUserActionsTable: boolean;
   userAvatarUrl: boolean;
 };
 
@@ -114,6 +115,7 @@ async function getCommunicationSchemaSupport(): Promise<CommunicationSchemaSuppo
     'communication_direct_members',
     'communication_group_members',
     'communication_message_reactions',
+    'communication_message_user_actions',
     'users',
   ];
   const { rows } = await withDbRetry(() =>
@@ -135,6 +137,7 @@ async function getCommunicationSchemaSupport(): Promise<CommunicationSchemaSuppo
   const dMem = byTable.get('communication_direct_members') ?? new Set<string>();
   const gMem = byTable.get('communication_group_members') ?? new Set<string>();
   const reactions = byTable.get('communication_message_reactions') ?? new Set<string>();
+  const messageActions = byTable.get('communication_message_user_actions') ?? new Set<string>();
   const userCols = byTable.get('users') ?? new Set<string>();
 
   const support: CommunicationSchemaSupport = {
@@ -145,6 +148,7 @@ async function getCommunicationSchemaSupport(): Promise<CommunicationSchemaSuppo
     groupMembersLastReadAt: gMem.has('last_read_at'),
     groupMembersHistoryClearedAt: gMem.has('history_cleared_at'),
     hasReactionsTable: reactions.has('group_message_id') && reactions.has('direct_message_id'),
+    hasMessageUserActionsTable: messageActions.has('group_message_id') && messageActions.has('direct_message_id') && messageActions.has('is_pinned') && messageActions.has('is_favorite'),
     userAvatarUrl: userCols.has('avatar_url'),
   };
   const allComplete =
@@ -155,6 +159,7 @@ async function getCommunicationSchemaSupport(): Promise<CommunicationSchemaSuppo
     && support.groupMembersLastReadAt
     && support.groupMembersHistoryClearedAt
     && support.hasReactionsTable
+    && support.hasMessageUserActionsTable
     && support.userAvatarUrl;
   schemaSupportCache = {
     value: support,
@@ -534,6 +539,66 @@ async function isDirectMember(conversationId: number, userId: number) {
   return Boolean(member);
 }
 
+type MessageUserActions = { pinnedId: number | null; favoriteIds: number[] };
+type MessageUserAction = 'pin' | 'favorite';
+const EMPTY_MESSAGE_USER_ACTIONS: MessageUserActions = { pinnedId: null, favoriteIds: [] };
+
+async function readMessageUserActions(kind: 'group' | 'direct', parentId: number, userId: number): Promise<MessageUserActions> {
+  const support = await getCommunicationSchemaSupport();
+  if (!support.hasMessageUserActionsTable) return EMPTY_MESSAGE_USER_ACTIONS;
+  const rows = kind === 'group'
+    ? await db.select({ messageId: communicationMessageUserActions.groupMessageId, isPinned: communicationMessageUserActions.isPinned, isFavorite: communicationMessageUserActions.isFavorite })
+      .from(communicationMessageUserActions).innerJoin(communicationMessages, eq(communicationMessages.id, communicationMessageUserActions.groupMessageId))
+      .where(and(eq(communicationMessageUserActions.userId, userId), eq(communicationMessages.groupId, parentId)))
+    : await db.select({ messageId: communicationMessageUserActions.directMessageId, isPinned: communicationMessageUserActions.isPinned, isFavorite: communicationMessageUserActions.isFavorite })
+      .from(communicationMessageUserActions).innerJoin(communicationDirectMessages, eq(communicationDirectMessages.id, communicationMessageUserActions.directMessageId))
+      .where(and(eq(communicationMessageUserActions.userId, userId), eq(communicationDirectMessages.conversationId, parentId)));
+  return {
+    pinnedId: rows.find((row) => row.isPinned)?.messageId ?? null,
+    favoriteIds: rows.filter((row) => row.isFavorite && row.messageId !== null).map((row) => row.messageId!),
+  };
+}
+
+async function writeMessageUserAction(kind: 'group' | 'direct', parentId: number, messageId: number, userId: number, action: MessageUserAction, enabled: boolean) {
+  const group = kind === 'group';
+  const actionColumn = action === 'pin' ? 'is_pinned' : 'is_favorite';
+  const otherColumn = action === 'pin' ? 'is_favorite' : 'is_pinned';
+  const targetColumn = group ? 'group_message_id' : 'direct_message_id';
+  const targetIndexPredicate = group ? 'group_message_id IS NOT NULL' : 'direct_message_id IS NOT NULL';
+  const messagesTable = group ? 'communication_messages' : 'communication_direct_messages';
+  const messagesParentColumn = group ? 'group_id' : 'conversation_id';
+  const lockKey = `${kind}:${parentId}`;
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}), ${userId})`);
+    if (action === 'pin' && enabled) {
+      await tx.execute(sql`DELETE FROM communication_message_user_actions a USING ${sql.raw(messagesTable)} m WHERE a.${sql.raw(targetColumn)} = m.id AND m.${sql.raw(messagesParentColumn)} = ${parentId} AND a.user_id = ${userId} AND a.is_pinned = TRUE AND a.is_favorite = FALSE`);
+      await tx.execute(sql`UPDATE communication_message_user_actions a SET is_pinned = FALSE, updated_at = NOW() FROM ${sql.raw(messagesTable)} m WHERE a.${sql.raw(targetColumn)} = m.id AND m.${sql.raw(messagesParentColumn)} = ${parentId} AND a.user_id = ${userId} AND a.is_pinned = TRUE AND a.is_favorite = TRUE`);
+      const groupMessageId = group ? sql`${messageId}` : sql`NULL`;
+      const directMessageId = group ? sql`NULL` : sql`${messageId}`;
+      await tx.execute(sql`
+        INSERT INTO communication_message_user_actions (group_message_id, direct_message_id, user_id, is_pinned, is_favorite)
+        VALUES (${groupMessageId}, ${directMessageId}, ${userId}, TRUE, FALSE)
+        ON CONFLICT (${sql.raw(targetColumn)}, user_id) WHERE ${sql.raw(targetIndexPredicate)}
+        DO UPDATE SET is_pinned = TRUE, updated_at = NOW()
+      `);
+      return;
+    }
+    if (enabled) {
+      const groupMessageId = group ? sql`${messageId}` : sql`NULL`;
+      const directMessageId = group ? sql`NULL` : sql`${messageId}`;
+      await tx.execute(sql`
+        INSERT INTO communication_message_user_actions (group_message_id, direct_message_id, user_id, is_pinned, is_favorite)
+        VALUES (${groupMessageId}, ${directMessageId}, ${userId}, FALSE, TRUE)
+        ON CONFLICT (${sql.raw(targetColumn)}, user_id) WHERE ${sql.raw(targetIndexPredicate)}
+        DO UPDATE SET is_favorite = TRUE, updated_at = NOW()
+      `);
+      return;
+    }
+    await tx.execute(sql`DELETE FROM communication_message_user_actions WHERE ${sql.raw(targetColumn)} = ${messageId} AND user_id = ${userId} AND ${sql.raw(actionColumn)} = TRUE AND ${sql.raw(otherColumn)} = FALSE`);
+    await tx.execute(sql`UPDATE communication_message_user_actions SET ${sql.raw(actionColumn)} = FALSE, updated_at = NOW() WHERE ${sql.raw(targetColumn)} = ${messageId} AND user_id = ${userId} AND ${sql.raw(actionColumn)} = TRUE AND ${sql.raw(otherColumn)} = TRUE`);
+  });
+}
+
 router.get('/directory', asyncHandler(async (req, res) => {
   const support = await getCommunicationSchemaSupport();
   const directory = await withDbRetry(() =>
@@ -688,6 +753,28 @@ router.patch('/direct/:id/clear', requirePermission('communications:write'), asy
   )).returning({ id: communicationDirectMembers.id });
   if (!membership) return res.status(404).json({ error: 'Conversa não encontrada.' });
   return res.json({ success: true, clearedAt });
+}));
+
+router.get('/direct/:id/message-actions', asyncHandler(async (req, res) => {
+  const conversationId = Number(req.params.id);
+  if (!Number.isSafeInteger(conversationId) || conversationId < 1) return res.status(400).json({ error: 'Conversa inválida.' });
+  if (!await isDirectMember(conversationId, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  return res.json(await readMessageUserActions('direct', conversationId, req.user!.userId));
+}));
+
+router.put('/direct/:id/messages/:messageId/actions', requirePermission('communications:write'), allowBodyFields('action', 'enabled'), asyncHandler(async (req, res) => {
+  const conversationId = Number(req.params.id), messageId = Number(req.params.messageId);
+  const action = req.body.action as MessageUserAction;
+  const enabled = req.body.enabled;
+  if (!Number.isSafeInteger(conversationId) || conversationId < 1 || !Number.isSafeInteger(messageId) || messageId < 1 || !['pin', 'favorite'].includes(action) || typeof enabled !== 'boolean') return res.status(400).json({ error: 'Ação de mensagem inválida.' });
+  const support = await getCommunicationSchemaSupport();
+  if (!await isDirectMember(conversationId, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  if (!support.hasMessageUserActionsTable) return res.status(503).json({ error: 'Fixação e favoritos ainda não foram habilitados no banco. Aplique a migração da Central de Comunicação.' });
+  const [message] = await db.select({ id: communicationDirectMessages.id }).from(communicationDirectMessages)
+    .where(and(eq(communicationDirectMessages.id, messageId), eq(communicationDirectMessages.conversationId, conversationId), ...(support.directMessages.deletedAt ? [isNull(communicationDirectMessages.deletedAt)] : []))).limit(1);
+  if (!message) return res.status(404).json({ error: 'Mensagem não encontrada.' });
+  await writeMessageUserAction('direct', conversationId, messageId, req.user!.userId, action, enabled);
+  return res.json(await readMessageUserActions('direct', conversationId, req.user!.userId));
 }));
 
 router.put('/direct/:id/messages/:messageId/reactions', requirePermission('communications:write'), allowBodyFields('emoji'), asyncHandler(async (req, res) => {
@@ -1242,6 +1329,28 @@ router.get('/groups/:id/messages', asyncHandler(async (req, res) => {
   });
   if (!result) return res.status(404).json({ error: 'Grupo não encontrado.' });
   return res.json(result);
+}));
+
+router.get('/groups/:id/message-actions', asyncHandler(async (req, res) => {
+  const groupId = Number(req.params.id);
+  if (!Number.isSafeInteger(groupId) || groupId < 1) return res.status(400).json({ error: 'Grupo inválido.' });
+  if (!await isGroupMember(groupId, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
+  return res.json(await readMessageUserActions('group', groupId, req.user!.userId));
+}));
+
+router.put('/groups/:id/messages/:messageId/actions', requirePermission('communications:write'), allowBodyFields('action', 'enabled'), asyncHandler(async (req, res) => {
+  const groupId = Number(req.params.id), messageId = Number(req.params.messageId);
+  const action = req.body.action as MessageUserAction;
+  const enabled = req.body.enabled;
+  if (!Number.isSafeInteger(groupId) || groupId < 1 || !Number.isSafeInteger(messageId) || messageId < 1 || !['pin', 'favorite'].includes(action) || typeof enabled !== 'boolean') return res.status(400).json({ error: 'Ação de mensagem inválida.' });
+  const support = await getCommunicationSchemaSupport();
+  if (!await isGroupMember(groupId, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
+  if (!support.hasMessageUserActionsTable) return res.status(503).json({ error: 'Fixação e favoritos ainda não foram habilitados no banco. Aplique a migração da Central de Comunicação.' });
+  const [message] = await db.select({ id: communicationMessages.id }).from(communicationMessages)
+    .where(and(eq(communicationMessages.id, messageId), eq(communicationMessages.groupId, groupId), ...(support.groupMessages.deletedAt ? [isNull(communicationMessages.deletedAt)] : []))).limit(1);
+  if (!message) return res.status(404).json({ error: 'Mensagem não encontrada.' });
+  await writeMessageUserAction('group', groupId, messageId, req.user!.userId, action, enabled);
+  return res.json(await readMessageUserActions('group', groupId, req.user!.userId));
 }));
 
 router.put('/groups/:id/messages/:messageId/reactions', requirePermission('communications:write'), allowBodyFields('emoji'), asyncHandler(async (req, res) => {

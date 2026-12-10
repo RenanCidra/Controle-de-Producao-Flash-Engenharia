@@ -819,6 +819,8 @@ class ApiService {
     return this.request<{ items: any[]; total: number }>(`${path}?${query.toString()}`);
   }
   public getCommunicationDirectMessages(conversationId: number, params?: { beforeId?: number; afterId?: number; changedAfter?: string; limit?: number }) { return this.communicationMessagePage(`/communications/direct/${conversationId}/messages`, params); }
+  public getCommunicationDirectMessageActions(conversationId: number) { return this.request<{ pinnedId: number | null; favoriteIds: number[] }>(`/communications/direct/${conversationId}/message-actions`); }
+  public setCommunicationDirectMessageAction(conversationId: number, messageId: number, action: 'pin' | 'favorite', enabled: boolean) { return this.request<{ pinnedId: number | null; favoriteIds: number[] }>(`/communications/direct/${conversationId}/messages/${messageId}/actions`, { method: 'PUT', body: JSON.stringify({ action, enabled }) }); }
   public searchCommunicationDirectMessages(conversationId: number, search: string, beforeId?: number) { return this.communicationMessageSearch(`/communications/direct/${conversationId}/messages`, search, beforeId); }
   public clearCommunicationDirectHistory(conversationId: number) { return this.request<{ success: boolean }>(`/communications/direct/${conversationId}/clear`, { method: 'PATCH' }); }
   public markCommunicationDirectRead(conversationId: number) { return this.request<{ success: boolean }>(`/communications/direct/${conversationId}/read`, { method: 'PATCH' }); }
@@ -841,6 +843,8 @@ class ApiService {
   public getCommunicationDirectProfile(conversationId: number) { return this.request<{ id: number; name: string; department: string | null; role: string; status: string; avatarUrl?: string | null }>(`/communications/direct/${conversationId}/profile`); }
   public getCommunicationGroups() { return this.request<any[]>('/communications/groups'); }
   public getCommunicationMessages(groupId: number, params?: { beforeId?: number; afterId?: number; changedAfter?: string; limit?: number }) { return this.communicationMessagePage(`/communications/groups/${groupId}/messages`, params); }
+  public getCommunicationGroupMessageActions(groupId: number) { return this.request<{ pinnedId: number | null; favoriteIds: number[] }>(`/communications/groups/${groupId}/message-actions`); }
+  public setCommunicationGroupMessageAction(groupId: number, messageId: number, action: 'pin' | 'favorite', enabled: boolean) { return this.request<{ pinnedId: number | null; favoriteIds: number[] }>(`/communications/groups/${groupId}/messages/${messageId}/actions`, { method: 'PUT', body: JSON.stringify({ action, enabled }) }); }
   public searchCommunicationGroupMessages(groupId: number, search: string, beforeId?: number) { return this.communicationMessageSearch(`/communications/groups/${groupId}/messages`, search, beforeId); }
   public clearCommunicationGroupHistory(groupId: number) { return this.request<{ success: boolean }>(`/communications/groups/${groupId}/clear`, { method: 'PATCH' }); }
   public deleteCommunicationGroup(groupId: number) { return this.request<{ success: boolean }>(`/communications/groups/${groupId}`, { method: 'DELETE' }); }
