@@ -212,6 +212,37 @@ export const CommunicationsView: React.FC<{
     : selectedDirectId !== null
       ? `direct:${selectedDirectId}`
       : 'draft';
+  const draftConversationRef = useRef<string | null>(null);
+  const draftHydratingRef = useRef(false);
+  const draftStorageKey = (conversationKey: string) => `flash:communication-draft:${cacheScope}:${conversationKey}`;
+  useEffect(() => {
+    const previousKey = draftConversationRef.current;
+    if (previousKey && previousKey !== 'draft') {
+      try {
+        if (body.trim()) localStorage.setItem(draftStorageKey(previousKey), body.slice(0, 4000));
+        else localStorage.removeItem(draftStorageKey(previousKey));
+      } catch { /* local storage may be unavailable */ }
+    }
+    let stored = '';
+    if (activeActionsConversationKey !== 'draft') {
+      try { stored = localStorage.getItem(draftStorageKey(activeActionsConversationKey)) || ''; } catch { /* ignore */ }
+    }
+    draftConversationRef.current = activeActionsConversationKey;
+    draftHydratingRef.current = true;
+    setBody(stored);
+  }, [activeActionsConversationKey]);
+  useEffect(() => {
+    const conversationKey = draftConversationRef.current;
+    if (!conversationKey || conversationKey === 'draft') return;
+    if (draftHydratingRef.current) {
+      draftHydratingRef.current = false;
+      return;
+    }
+    try {
+      if (body.trim()) localStorage.setItem(draftStorageKey(conversationKey), body.slice(0, 4000));
+      else localStorage.removeItem(draftStorageKey(conversationKey));
+    } catch { /* local storage may be unavailable */ }
+  }, [body]);
   const [messageActions, setMessageActions] = useState<LocalMessageActions>(() => localPreview
     ? readLocalMessageActions(currentUid, activeActionsConversationKey)
     : { pinnedId: null, favoriteIds: [] });
