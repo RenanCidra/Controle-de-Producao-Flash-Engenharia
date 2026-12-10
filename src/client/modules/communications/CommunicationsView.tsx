@@ -531,7 +531,7 @@ export const CommunicationsView: React.FC<{
   };
   const loadMessages = useCallback(async (trigger: 'switch' | 'poll' = 'poll') => {
     const conversationKey = selectedGroupId !== null ? `group:${selectedGroupId}` : selectedDirectId !== null ? `direct:${selectedDirectId}` : null;
-    if (!conversationKey) { setMessages([]); loadedConversationRef.current = null; return; }
+    if (!conversationKey) { setMessages([]); loadedConversationRef.current = null; return true; }
     let initial = loadedConversationRef.current !== conversationKey;
     if (initial) {
       const cached = getCachedConversation<Message>(cacheScope, conversationKey);
@@ -656,12 +656,14 @@ export const CommunicationsView: React.FC<{
       } else {
         setMessages([]);
       }
+      return true;
     } catch (e: any) {
-      if (activeConversationRef.current !== conversationKey) return;
+      if (activeConversationRef.current !== conversationKey) return true;
       console.error('Failed to load communication messages:', e);
       if (initial) setMessages([]);
       setMessagesError(true);
       setMessagesErrorDetail(typeof e?.message === 'string' ? e.message.trim() : '');
+      return false;
     } finally {
       if (activeConversationRef.current === conversationKey) setMessagesLoading(false);
     }
@@ -721,22 +723,54 @@ export const CommunicationsView: React.FC<{
   useEffect(() => {
     setListsLoading(true);
     setListsError(false);
-    void refreshLists().finally(() => {
+    let timer: number | null = null;
+    let stopped = false;
+    let inFlight = false;
+    let failures = 0;
+    const recordResult = (results: boolean[] | null) => {
+      failures = results?.every(Boolean) ? 0 : Math.min(failures + 1, 4);
+    };
+    const schedule = (delay: number) => {
+      if (stopped || localPreview || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      timer = window.setTimeout(refresh, delay);
+    };
+    const refresh = async () => {
+      if (stopped || inFlight || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      inFlight = true;
+      const results = await refreshLists();
+      inFlight = false;
+      recordResult(results);
+      schedule(failures ? Math.min(15000 * (2 ** failures), 60000) : 15000);
+    };
+    const refreshInitial = async () => {
+      inFlight = true;
+      const results = await refreshLists();
+      inFlight = false;
+      recordResult(results);
       setListsLoading(false);
       onInitialLoadComplete();
-    });
-    const timer = localPreview ? null : window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshLists();
-    }, 10000);
-    const refreshWhenAvailable = () => {
-      if (document.visibilityState === 'visible') void refreshLists();
+      schedule(failures ? Math.min(15000 * (2 ** failures), 60000) : 15000);
     };
+    const refreshWhenAvailable = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) {
+        if (timer !== null) window.clearTimeout(timer);
+        timer = null;
+        return;
+      }
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      void refresh();
+    };
+    void refreshInitial();
     document.addEventListener('visibilitychange', refreshWhenAvailable);
     window.addEventListener('online', refreshWhenAvailable);
+    window.addEventListener('offline', refreshWhenAvailable);
     return () => {
-      if (timer !== null) window.clearInterval(timer);
+      stopped = true;
+      if (timer !== null) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', refreshWhenAvailable);
       window.removeEventListener('online', refreshWhenAvailable);
+      window.removeEventListener('offline', refreshWhenAvailable);
     };
   }, [refreshLists, onInitialLoadComplete, localPreview]);
   useEffect(() => {
@@ -750,21 +784,45 @@ export const CommunicationsView: React.FC<{
   }, [loadDirects, localPreview]);
   useEffect(() => {
     void loadMessages('switch');
-    if (localPreview) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadMessages('poll');
-    }, 10000);
-    const refreshWhenAvailable = () => {
-      if (document.visibilityState === 'visible') void loadMessages('poll');
+    if (localPreview || (selectedGroupId === null && selectedDirectId === null)) return;
+    let timer: number | null = null;
+    let stopped = false;
+    let inFlight = false;
+    let failures = 0;
+    const schedule = (delay: number) => {
+      if (stopped || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      timer = window.setTimeout(poll, delay);
     };
+    const poll = async () => {
+      if (stopped || inFlight || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      inFlight = true;
+      const succeeded = await loadMessages('poll');
+      inFlight = false;
+      failures = succeeded ? 0 : Math.min(failures + 1, 4);
+      schedule(failures ? Math.min(4000 * (2 ** failures), 30000) : 4000);
+    };
+    const refreshWhenAvailable = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) {
+        if (timer !== null) window.clearTimeout(timer);
+        timer = null;
+        return;
+      }
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      void poll();
+    };
+    schedule(4000);
     document.addEventListener('visibilitychange', refreshWhenAvailable);
     window.addEventListener('online', refreshWhenAvailable);
+    window.addEventListener('offline', refreshWhenAvailable);
     return () => {
-      window.clearInterval(timer);
+      stopped = true;
+      if (timer !== null) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', refreshWhenAvailable);
       window.removeEventListener('online', refreshWhenAvailable);
+      window.removeEventListener('offline', refreshWhenAvailable);
     };
-  }, [loadMessages, localPreview]);
+  }, [loadMessages, localPreview, selectedGroupId, selectedDirectId]);
 
   const visibleGroups = useMemo(
     () => (Array.isArray(groups) ? groups : []).filter(group => group && `${group.name || ''} ${group.sector || ''} ${group.lastMessage?.body || ''}`.toLowerCase().includes(search.toLowerCase())),
