@@ -19,6 +19,7 @@ import {
 import { AuditService } from '../../services/audit.service.ts';
 import { transcribeAudioBuffer } from '../storage/audio-transcription.service.ts';
 import { requireMediaUploadCapacity } from '../storage/storage-monitor.service.ts';
+import { subscribeToCommunicationChanges } from './communication-events.ts';
 
 const router = Router();
 router.use(requirePermission('communications:read'));
@@ -32,6 +33,49 @@ const IMAGE_RAW_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
 const REACTION_EMOJIS = new Set(['👍', '❤️', '😂', '😮', '😢', '🙏']);
 const asyncHandler = (handler: (req: AuthenticatedRequest, res: Response) => Promise<unknown>): RequestHandler =>
   (req, res, next) => { void handler(req as AuthenticatedRequest, res).catch(next); };
+
+router.get('/events', asyncHandler(async (req, res) => {
+  const groupId = typeof req.query.groupId === 'string' ? Number(req.query.groupId) : null;
+  const directId = typeof req.query.directId === 'string' ? Number(req.query.directId) : null;
+  if ((groupId === null) === (directId === null) || (groupId !== null && (!Number.isSafeInteger(groupId) || groupId < 1)) || (directId !== null && (!Number.isSafeInteger(directId) || directId < 1))) {
+    return res.status(400).json({ error: 'Informe um grupo ou uma conversa válida.' });
+  }
+  const authorized = groupId !== null
+    ? await isGroupMember(groupId, req.user!.userId)
+    : await isDirectMember(directId!, req.user!.userId);
+  if (!authorized) return res.status(404).json({ error: 'Conversa não encontrada.' });
+
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  res.write('event: ready\ndata: {}\n\n');
+
+  let closed = false;
+  let membershipCheck: NodeJS.Timeout | null = null;
+  let heartbeat: NodeJS.Timeout | null = null;
+  let unsubscribe: () => void = () => {};
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (membershipCheck) clearInterval(membershipCheck);
+    if (heartbeat) clearInterval(heartbeat);
+    unsubscribe();
+  };
+  const sendEvent = () => { if (!closed) res.write('event: messages-changed\ndata: {}\n\n'); };
+  unsubscribe = subscribeToCommunicationChanges((event) => {
+    if ((groupId !== null && event.kind === 'group' && event.scopeId === groupId) || (directId !== null && event.kind === 'direct' && event.scopeId === directId)) sendEvent();
+  });
+  membershipCheck = setInterval(() => {
+    void (groupId !== null ? isGroupMember(groupId, req.user!.userId) : isDirectMember(directId!, req.user!.userId))
+      .then((stillMember) => { if (!stillMember) { close(); res.end(); } })
+      .catch(() => undefined);
+  }, 60_000);
+  heartbeat = setInterval(() => { if (!closed) res.write(': keep-alive\n\n'); }, 20_000);
+  res.on('close', close);
+}));
 
 function messagePageOptions(req: Request) {
   const rawBefore = req.query.beforeId, rawAfter = req.query.afterId, rawChangedAfter = req.query.changedAfter;

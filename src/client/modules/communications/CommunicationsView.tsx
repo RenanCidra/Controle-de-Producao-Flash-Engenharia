@@ -875,39 +875,74 @@ export const CommunicationsView: React.FC<{
   useEffect(() => {
     void loadMessages('switch');
     if (localPreview || (selectedGroupId === null && selectedDirectId === null)) return;
-    let timer: number | null = null;
+    let pollTimer: number | null = null;
+    let reconnectTimer: number | null = null;
     let stopped = false;
-    let inFlight = false;
-    let failures = 0;
-    const schedule = (delay: number) => {
+    let pollInFlight = false;
+    let pollFailures = 0;
+    let reconnectFailures = 0;
+    let streamController: AbortController | null = null;
+    let streamConnecting = false;
+    const clearTimers = () => {
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      pollTimer = reconnectTimer = null;
+    };
+    const schedulePoll = (delay: number) => {
       if (stopped || document.visibilityState !== 'visible' || !navigator.onLine) return;
-      timer = window.setTimeout(poll, delay);
+      pollTimer = window.setTimeout(poll, delay);
     };
     const poll = async () => {
-      if (stopped || inFlight || document.visibilityState !== 'visible' || !navigator.onLine) return;
-      inFlight = true;
+      if (stopped || pollInFlight || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      pollInFlight = true;
       const succeeded = await loadMessages('poll');
-      inFlight = false;
-      failures = succeeded ? 0 : Math.min(failures + 1, 4);
-      schedule(failures ? Math.min(4000 * (2 ** failures), 30000) : 4000);
+      pollInFlight = false;
+      pollFailures = succeeded ? 0 : Math.min(pollFailures + 1, 4);
+      schedulePoll(pollFailures ? Math.min(30_000 * (2 ** pollFailures), 120_000) : 30_000);
+    };
+    const connectStream = async () => {
+      if (stopped || streamConnecting || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      streamConnecting = true;
+      const controller = new AbortController();
+      streamController = controller;
+      try {
+        await api.watchCommunicationEvents(
+          selectedGroupId !== null ? { groupId: selectedGroupId } : { directId: selectedDirectId! },
+          () => { void loadMessages('poll'); },
+          controller.signal,
+        );
+        reconnectFailures = 0;
+      } catch {
+        if (!controller.signal.aborted) reconnectFailures = Math.min(reconnectFailures + 1, 5);
+      } finally {
+        if (streamController === controller) streamController = null;
+        streamConnecting = false;
+        if (!stopped && document.visibilityState === 'visible' && navigator.onLine) {
+          const delay = Math.min(2_000 * (2 ** reconnectFailures), 30_000);
+          reconnectTimer = window.setTimeout(() => { reconnectTimer = null; void connectStream(); }, delay);
+        }
+      }
     };
     const refreshWhenAvailable = () => {
       if (document.visibilityState !== 'visible' || !navigator.onLine) {
-        if (timer !== null) window.clearTimeout(timer);
-        timer = null;
+        clearTimers();
+        streamController?.abort();
         return;
       }
-      if (timer !== null) window.clearTimeout(timer);
-      timer = null;
+      clearTimers();
+      streamController?.abort();
       void poll();
+      void connectStream();
     };
-    schedule(4000);
+    schedulePoll(30_000);
+    void connectStream();
     document.addEventListener('visibilitychange', refreshWhenAvailable);
     window.addEventListener('online', refreshWhenAvailable);
     window.addEventListener('offline', refreshWhenAvailable);
     return () => {
       stopped = true;
-      if (timer !== null) window.clearTimeout(timer);
+      clearTimers();
+      streamController?.abort();
       document.removeEventListener('visibilitychange', refreshWhenAvailable);
       window.removeEventListener('online', refreshWhenAvailable);
       window.removeEventListener('offline', refreshWhenAvailable);

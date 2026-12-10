@@ -869,6 +869,35 @@ class ApiService {
   public getCommunicationGroupImage(groupId: number, messageId: number) { return this.getPrivateBlobUrl(`/communications/groups/${groupId}/messages/${messageId}/image`, 'Não foi possível carregar a imagem.'); }
   public sendCommunicationGroupAttachment(groupId: number, file: File) { return this.uploadCommunicationAttachment(`/communications/groups/${groupId}/attachment`, file); }
   public getCommunicationGroupAttachment(groupId: number, messageId: number) { return this.getPrivateBlobUrl(`/communications/groups/${groupId}/messages/${messageId}/attachment`, 'Não foi possível baixar o arquivo.'); }
+  public async watchCommunicationEvents(scope: { groupId?: number; directId?: number }, onChange: () => void, signal: AbortSignal): Promise<void> {
+    const query = scope.groupId ? `groupId=${scope.groupId}` : `directId=${scope.directId}`;
+    const response = await fetch(`/api/communications/events?${query}`, { headers: { Authorization: `Bearer ${this.token || ''}`, Accept: 'text/event-stream' }, signal, cache: 'no-store' });
+    if (!response.ok || !response.body) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.error || 'Não foi possível conectar às atualizações da conversa.');
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let separator = buffer.indexOf('\n\n');
+        while (separator >= 0) {
+          const block = buffer.slice(0, separator);
+          buffer = buffer.slice(separator + 2);
+          if (block.split('\n').some(line => line.trim() === 'event: messages-changed')) onChange();
+          separator = buffer.indexOf('\n\n');
+        }
+      }
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  }
   public saveCommunicationGroupDrawing(groupId: number, messageId: number, drawingData: DrawingOverlayData) {
     return this.request<any>(`/communications/groups/${groupId}/messages/${messageId}/drawing`, {
       method: 'PUT',
