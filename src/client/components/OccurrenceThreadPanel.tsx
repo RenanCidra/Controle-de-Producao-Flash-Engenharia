@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, CheckCircle2, Clock3, ImagePlus, LoaderCircle, RefreshCw, ShieldAlert, UserCheck, X,
+  AlertTriangle, ArrowLeft, CheckCircle2, Clock3, ImagePlus, LoaderCircle, Mic, RefreshCw, ShieldAlert, UserCheck, X,
 } from 'lucide-react';
-import { api, type DrawingOverlayData } from '../api.ts';
+import { api, type DrawingOverlayData, type StorageStatusSummary } from '../api.ts';
 import { getIntlLocale, translateText } from '../i18n/index.ts';
+import { compressImageForUpload } from '../lib/image-editor.ts';
+import { AudioRecorderButton } from './AudioRecorderButton.tsx';
 import { OccurrenceContextBar, OCCURRENCE_STATUS_LABELS } from './OccurrenceContextBar.tsx';
 import { SendPlaneIcon } from './SendPlaneIcon.tsx';
 import { AnnotatedImagePreview } from './AnnotatedImagePreview.tsx';
@@ -50,6 +52,8 @@ export const OccurrenceThreadPanel: React.FC<OccurrenceThreadPanelProps> = ({
 
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadingAudio, setUploadingAudio] = useState(false);
+  const [storageStatus, setStorageStatus] = useState<StorageStatusSummary | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
@@ -89,6 +93,17 @@ export const OccurrenceThreadPanel: React.FC<OccurrenceThreadPanelProps> = ({
       .then((list) => setAssignees(Array.isArray(list) ? list : []))
       .catch(() => setAssignees([]));
   }, [canAssign]);
+
+  const refreshStorageStatus = useCallback(() => {
+    api.getStorageStatus()
+      .then(setStorageStatus)
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!canComment) return;
+    refreshStorageStatus();
+  }, [canComment, refreshStorageStatus]);
 
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -195,25 +210,79 @@ export const OccurrenceThreadPanel: React.FC<OccurrenceThreadPanelProps> = ({
     }
   };
 
+  const markDegradedIf507 = (err: any) => {
+    if (
+      err?.status === 507
+      || err?.code === 'STORAGE_DEGRADED_MODE'
+      || String(err?.message || '').includes('Armazenamento quase cheio')
+    ) {
+      setStorageStatus((prev) => ({
+        usedBytes: prev?.usedBytes || 0,
+        usedMb: prev?.usedMb || 0,
+        totalMb: prev?.totalMb || 1024,
+        freeMb: prev?.freeMb || 0,
+        usedPercent: Math.max(85, prev?.usedPercent || 85),
+        dailyGrowthMb: prev?.dailyGrowthMb || 0,
+        estimatedDaysRemaining: prev?.estimatedDaysRemaining ?? 0,
+        warningThresholdReached: true,
+        degradedMode: true,
+        checkedAt: new Date().toISOString(),
+        storageMode: prev?.storageMode || 'local',
+        hotBucket: prev?.hotBucket || 'nexuspcp-media-hot',
+        coldBucket: prev?.coldBucket || 'nexuspcp-media-cold',
+      }));
+      refreshStorageStatus();
+    }
+  };
+
   const handleUploadImage = async (file: File) => {
     if (!detail || uploadingImage) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setError(translateText('A imagem excede o limite máximo de 5 MB.'));
+    if (storageStatus?.degradedMode) {
+      setError(translateText('Armazenamento quase cheio - envie só texto por enquanto'));
       return;
     }
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type)) {
       setError(translateText('Formato não suportado. Envie PNG, JPEG ou WebP.'));
       return;
     }
     setUploadingImage(true);
     setError(null);
     try {
-      await api.uploadOccurrenceImage(detail.id, file);
+      const compressed = await compressImageForUpload(file);
+      if (compressed.size > 5 * 1024 * 1024) {
+        setError(translateText('A imagem excede o limite máximo de 5 MB mesmo após compressão.'));
+        return;
+      }
+      await api.uploadOccurrenceImage(detail.id, compressed);
       await loadDetail(true);
     } catch (err: any) {
+      markDegradedIf507(err);
       setError(err?.message || translateText('Não foi possível anexar a imagem.'));
     } finally {
       setUploadingImage(false);
+    }
+  };
+
+  const handleUploadAudio = async (audio: Blob, durationMs: number) => {
+    if (!detail || uploadingAudio) return;
+    if (storageStatus?.degradedMode) {
+      setError(translateText('Armazenamento quase cheio - envie só texto por enquanto'));
+      return;
+    }
+    if (audio.size > 5 * 1024 * 1024) {
+      setError(translateText('O áudio excede o limite máximo de 5 MB mesmo após compressão.'));
+      return;
+    }
+    setUploadingAudio(true);
+    setError(null);
+    try {
+      await api.uploadOccurrenceAudio(detail.id, audio, durationMs);
+      await loadDetail(true);
+    } catch (err: any) {
+      markDegradedIf507(err);
+      setError(err?.message || translateText('Não foi possível enviar o áudio.'));
+    } finally {
+      setUploadingAudio(false);
     }
   };
 
@@ -466,15 +535,48 @@ export const OccurrenceThreadPanel: React.FC<OccurrenceThreadPanelProps> = ({
             <div className="flex flex-wrap gap-3">
               {(detail.attachments || [])
                 .filter((att: any) => att.type === 'IMAGE' || att.type === 'DRAWING')
+                .map((att: any) => {
+                  const isExpired = att.retentionStatus === 'DELETED' || att.hasFile === false;
+                  if (isExpired) {
+                    return (
+                      <div key={att.id} className="w-56 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3 text-xs text-slate-600">
+                        <p className="font-semibold text-[#263548]">{detail.code} - Anexo #{att.id}</p>
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          {translateText('Mídia expirada após retenção (metadados preservados)')}
+                        </p>
+                      </div>
+                    );
+                  }
+                  return (
+                    <AnnotatedImagePreview
+                      key={att.id}
+                      cacheKey={`occ:${detail.id}:att:${att.id}`}
+                      loadImageUrl={() => api.getOccurrenceAttachmentFile(detail.id, att.id)}
+                      drawingData={att.drawingData}
+                      canDraw={canComment && !isClosed}
+                      caption={`${detail.code} - Anexo #${att.id}`}
+                      onSaveDrawing={(nextDrawing) => handleSaveAttachmentDrawing(att.id, nextDrawing)}
+                    />
+                  );
+                })}
+            </div>
+          </div>
+        )}
+
+        {(detail.attachments || []).filter((att: any) => att.type === 'AUDIO').length > 0 && (
+          <div className="rounded-xl border border-[#DCE3EB] bg-white p-3.5 shadow-sm">
+            <p className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              <Mic size={13} />
+              {translateText('Áudios e transcrições')} ({(detail.attachments || []).filter((att: any) => att.type === 'AUDIO').length})
+            </p>
+            <div className="space-y-2.5">
+              {(detail.attachments || [])
+                .filter((att: any) => att.type === 'AUDIO')
                 .map((att: any) => (
-                  <AnnotatedImagePreview
+                  <OccurrenceAudioItem
                     key={att.id}
-                    cacheKey={`occ:${detail.id}:att:${att.id}`}
-                    loadImageUrl={() => api.getOccurrenceAttachmentFile(detail.id, att.id)}
-                    drawingData={att.drawingData}
-                    canDraw={canComment && !isClosed}
-                    caption={`${detail.code} - Anexo #${att.id}`}
-                    onSaveDrawing={(nextDrawing) => handleSaveAttachmentDrawing(att.id, nextDrawing)}
+                    occurrenceId={detail.id}
+                    attachment={att}
                   />
                 ))}
             </div>
@@ -498,7 +600,7 @@ export const OccurrenceThreadPanel: React.FC<OccurrenceThreadPanelProps> = ({
           return (
             <article
               key={item.key}
-              className={`max-w-[88%] rounded-xl border px-3.5 py-2.5 shadow-sm sm:max-w-[78%] ${
+              className={`w-fit min-w-0 max-w-[88%] rounded-xl border px-3.5 py-2.5 shadow-sm sm:max-w-[78%] ${
                 own ? 'ml-auto border-[#E4D2A2] bg-[#FFF9E9]' : 'border-[#E7ECF1] bg-white'
               }`}
             >
@@ -512,49 +614,119 @@ export const OccurrenceThreadPanel: React.FC<OccurrenceThreadPanelProps> = ({
 
       {/* Compositor do chat interno da ocorrência */}
       {canComment && !isClosed ? (
-        <form onSubmit={handleSendMessage} className="flex shrink-0 items-center gap-2 border-t border-[#DCE3EB] bg-white px-3.5 py-3 sm:px-5">
-          <input
-            ref={imageInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = '';
-              if (file) void handleUploadImage(file);
-            }}
-          />
-          <button
-            type="button"
-            disabled={uploadingImage || sending}
-            onClick={() => imageInputRef.current?.click()}
-            title={translateText('Anexar print ou imagem (até 5 MB)')}
-            aria-label={translateText('Anexar print ou imagem')}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#DCE3EB] bg-[#F8FAFC] text-slate-600 transition hover:bg-slate-100 disabled:opacity-40"
-          >
-            {uploadingImage ? <LoaderCircle size={17} className="animate-spin text-[#C27803]" /> : <ImagePlus size={18} />}
-          </button>
-          <input
-            value={messageBody}
-            onChange={(e) => setMessageBody(e.target.value)}
-            maxLength={2000}
-            placeholder={translateText('Responder na ocorrência…')}
-            className="min-w-0 flex-1 rounded-full border border-[#C8D0DA] bg-[#F8FAFC] px-4 py-2 text-sm text-[#263548] outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
-          />
-          <button
-            type="submit"
-            disabled={sending || !messageBody.trim()}
-            aria-label={translateText('Enviar mensagem')}
-            title={translateText('Enviar mensagem')}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFAA00] text-[#151C25] transition hover:bg-amber-300 disabled:opacity-40"
-          >
-            <SendPlaneIcon size={18} />
-          </button>
-        </form>
+        <div className="shrink-0 border-t border-[#DCE3EB] bg-white">
+          {storageStatus?.degradedMode && (
+            <div role="status" className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-3.5 py-2 text-[11px] font-medium text-amber-900 sm:px-5">
+              <AlertTriangle size={14} className="shrink-0 text-amber-600" />
+              <span>{translateText('Armazenamento quase cheio - envie só texto por enquanto')}</span>
+            </div>
+          )}
+          <form onSubmit={handleSendMessage} className="flex items-center gap-2 px-3.5 py-3 sm:px-5">
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) void handleUploadImage(file);
+              }}
+            />
+            <button
+              type="button"
+              disabled={uploadingImage || uploadingAudio || sending || Boolean(storageStatus?.degradedMode)}
+              onClick={() => imageInputRef.current?.click()}
+              title={storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : translateText('Anexar print ou imagem (até 5 MB)')}
+              aria-label={translateText('Anexar print ou imagem')}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#DCE3EB] bg-[#F8FAFC] text-slate-600 transition hover:bg-slate-100 disabled:opacity-40"
+            >
+              {uploadingImage ? <LoaderCircle size={17} className="animate-spin text-[#C27803]" /> : <ImagePlus size={18} />}
+            </button>
+            <AudioRecorderButton
+              onRecorded={handleUploadAudio}
+              disabled={uploadingAudio || uploadingImage || sending || Boolean(storageStatus?.degradedMode)}
+              label={storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : translateText('Gravar áudio')}
+              buttonClassName="!rounded-full !border-[#DCE3EB] !bg-[#F8FAFC]"
+            />
+            <input
+              value={messageBody}
+              onChange={(e) => setMessageBody(e.target.value)}
+              maxLength={2000}
+              placeholder={translateText('Responder na ocorrência…')}
+              className="min-w-0 flex-1 rounded-full border border-[#C8D0DA] bg-[#F8FAFC] px-4 py-2 text-sm text-[#263548] outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+            />
+            <button
+              type="submit"
+              disabled={sending || !messageBody.trim()}
+              aria-label={translateText('Enviar mensagem')}
+              title={translateText('Enviar mensagem')}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFAA00] text-[#151C25] transition hover:bg-amber-300 disabled:opacity-40"
+            >
+              <SendPlaneIcon size={18} />
+            </button>
+          </form>
+        </div>
       ) : (
         <div className="shrink-0 border-t border-[#DCE3EB] bg-white px-4 py-2.5 text-center text-[11px] text-slate-500">
           {translateText(isAuditor ? 'Perfil de auditoria: visualização somente leitura.' : 'Ocorrência encerrada.')}
         </div>
+      )}
+    </div>
+  );
+};
+
+const OccurrenceAudioItem: React.FC<{ occurrenceId: number; attachment: any }> = ({ occurrenceId, attachment }) => {
+  const [url, setUrl] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const isExpired = attachment.retentionStatus === 'DELETED' || attachment.hasFile === false;
+
+  useEffect(() => () => {
+    if (url) URL.revokeObjectURL(url);
+  }, [url]);
+
+  const loadAudio = async () => {
+    setLoading(true);
+    setFailed(false);
+    try {
+      const nextUrl = await api.getOccurrenceAttachmentFile(occurrenceId, attachment.id);
+      setUrl(nextUrl);
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="rounded-lg border border-[#E7ECF1] bg-[#F8FAFC] p-3 text-xs text-[#263548]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-[#916B19]">
+          {attachment.authorName || translateText('Áudio')} · {formatDateTime(attachment.createdAt)}
+        </span>
+        {isExpired ? (
+          <span className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-500">
+            {translateText('Áudio removido após 90 dias (transcrição preservada)')}
+          </span>
+        ) : url ? (
+          <audio controls preload="none" src={url} className="max-w-full" />
+        ) : (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadAudio()}
+            className="rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#263548] hover:bg-slate-100 disabled:opacity-50"
+          >
+            {translateText(loading ? 'Carregando áudio…' : failed ? 'Tentar carregar áudio' : 'Carregar áudio para reproduzir')}
+          </button>
+        )}
+      </div>
+      {attachment.transcriptionText && (
+        <p className="mt-2 rounded-md border border-[#DCE3EB] bg-white px-2.5 py-2 text-xs leading-relaxed text-[#263548]">
+          <strong className="text-[10px] uppercase tracking-wide text-slate-500">{translateText('Transcrição')}: </strong>
+          {attachment.transcriptionText}
+        </p>
       )}
     </div>
   );

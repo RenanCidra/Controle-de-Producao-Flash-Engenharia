@@ -16,6 +16,7 @@ import communicationsRouter from './modules/communications/communications.routes
 import feedbackRouter from './modules/feedback/feedback.routes.ts';
 import employeesRouter from './modules/employees/employees.routes.ts';
 import notificationsRouter from './modules/notifications/notifications.routes.ts';
+import storageRouter from './modules/storage/storage.routes.ts';
 import { db } from './db/index.ts';
 import {
   protheusSalesOrders,
@@ -99,6 +100,7 @@ apiRouter.use('/communications', communicationsRouter);
 apiRouter.use('/feedback', feedbackRouter);
 apiRouter.use('/employees', employeesRouter);
 apiRouter.use('/notifications', notificationsRouter);
+apiRouter.use('/', storageRouter);
 
 apiRouter.get('/stats', requirePermission('production-orders:read'), async (_req: Request, res: Response) => {
   try {

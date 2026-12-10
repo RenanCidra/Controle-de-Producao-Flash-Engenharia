@@ -1,34 +1,48 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, Briefcase, Coffee, History, Maximize2, MessageSquarePlus, Mic, MicOff, Minimize2, Phone, Send, Settings2, Sparkles, Trash2, X, Zap } from 'lucide-react';
+import { ArrowRight, AudioLines, Briefcase, Coffee, Forward, History, Image as ImageIcon, ImagePlus, Maximize2, MessageSquarePlus, Minimize2, PenLine, Phone, Plus, Settings2, Sparkles, Trash2, X, Zap } from 'lucide-react';
 import { api } from '../api.ts';
 import type { AuthUser, FeedbackCategory } from '../api.ts';
 import { getAppLanguage, getIntlLocale, translateText } from '../i18n/index.ts';
 import { UserAccountMenu } from './UserAccountMenu.tsx';
 import { AudioRecorderButton } from './AudioRecorderButton.tsx';
 import { EmojiPicker } from './EmojiPicker.tsx';
+import { PreSendImageModal, type PreparedImageUpload } from './PreSendImageModal.tsx';
 import { SendPlaneIcon } from './SendPlaneIcon.tsx';
+import { extractClipboardImageFiles, normalizeImageFilesForUpload } from '../lib/image-editor.ts';
+import { useAutoResizeTextarea } from '../lib/use-auto-resize-textarea.ts';
+import {
+  MAX_SAVED_CONVERSATIONS,
+  MAX_SAVED_MESSAGES,
+  broadcastCopilotSync,
+  createConversation,
+  displayModeStorageKey,
+  formatMessageTime,
+  hydrateCopilotConversationsFromServer,
+  loadLocalConversations,
+  makeWelcome,
+  personalityStorageKey,
+  saveLocalConversations,
+  subscribeCopilotSync,
+  toPersistedMessage,
+  type PersonalityMode,
+  type SharedAssistantConversation,
+  type SharedAssistantMessage,
+  type TypingDisplayMode,
+} from '../lib/copilot-conversations.ts';
 
-export type PersonalityMode = 'direct' | 'casual' | 'formal';
-export type TypingDisplayMode = 'realtime' | 'instant';
+export type { PersonalityMode, TypingDisplayMode };
 
-interface Message {
+type Message = SharedAssistantMessage;
+type Conversation = SharedAssistantConversation;
+
+interface PendingWidgetImage {
   id: string;
-  sender: 'user' | 'assistant';
-  text: string;
-  timestamp: string;
-  actions?: Array<{ type: string; target: string; label: string }>;
-  mode?: 'gemini' | 'data_fallback';
-  error?: boolean;
-  audioUrl?: string;
+  file: File;
+  previewUrl: string;
 }
 
-interface Conversation {
-  id: string;
-  title: string;
-  updatedAt: string;
-  messages: Message[];
-}
+const MAX_ASSISTANT_IMAGES = 4;
 
 interface FlashAssistantWidgetProps {
   currentUser: AuthUser | null;
@@ -48,45 +62,7 @@ interface FlashAssistantWidgetProps {
 }
 
 const t = (text: string) => translateText(text);
-const currentTime = () => new Date().toLocaleTimeString(getIntlLocale(), { hour: '2-digit', minute: '2-digit' });
-const personalityStorageKey = (uid?: string) => `nexus_copilot_personality_${uid || 'guest'}`;
-const displayModeStorageKey = (uid?: string) => `nexus_copilot_display_mode_${uid || 'guest'}`;
-const conversationStorageKey = (uid?: string) => `nexus_copilot_conversations_${uid || 'guest'}`;
-const MAX_SAVED_CONVERSATIONS = 25;
-const MAX_SAVED_MESSAGES = 80;
-
-function createConversation(name?: string, mode: PersonalityMode = 'casual'): Conversation {
-  return {
-    id: typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `conversation-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    title: t('Nova conversa'),
-    updatedAt: new Date().toISOString(),
-    messages: [makeWelcome(name, mode)],
-  };
-}
-
-function loadConversations(uid?: string, name?: string, mode: PersonalityMode = 'casual'): Conversation[] {
-  if (typeof window === 'undefined') return [createConversation(name, mode)];
-  try {
-    const stored = localStorage.getItem(conversationStorageKey(uid));
-    const parsed = stored ? JSON.parse(stored) : null;
-    if (Array.isArray(parsed)) {
-      const valid = parsed.filter((item): item is Conversation => Boolean(
-        item && typeof item.id === 'string' && typeof item.title === 'string'
-        && typeof item.updatedAt === 'string' && Array.isArray(item.messages)
-        && item.messages.every((message: any) => message && typeof message.id === 'string'
-          && (message.sender === 'user' || message.sender === 'assistant')
-          && typeof message.text === 'string' && typeof message.timestamp === 'string'),
-      )).slice(0, MAX_SAVED_CONVERSATIONS).map((item) => ({
-        ...item,
-        messages: item.messages.slice(-MAX_SAVED_MESSAGES),
-      }));
-      if (valid.length) return valid;
-    }
-  } catch {
-    // Storage may be unavailable or contain an older invalid value.
-  }
-  return [createConversation(name, mode)];
-}
+const currentTime = () => formatMessageTime();
 
 const personalityOptions: Array<{
   value: PersonalityMode;
@@ -99,23 +75,6 @@ const personalityOptions: Array<{
   { value: 'formal', label: 'Formal', description: 'Formal: tom executivo, corporativo e técnico', Icon: Briefcase },
 ];
 
-function makeWelcome(name?: string, mode: PersonalityMode = 'casual'): Message {
-  let text = '';
-  if (mode === 'direct') {
-    text = `${name ? `${t('Olá')}, ${name}.` : `${t('Olá')}.`} ${t('Assistente Flash conectado no modo Direto. Pergunte sobre OPs, ocorrências ou estoques.')}`;
-  } else if (mode === 'formal') {
-    text = `${name ? `${t('Prezado(a)')} ${name},` : `${t('Prezado(a)')},`} ${t('Prezado(a), sou o Assistente Flash, focado em planejamento e controle da produção industrial. Como posso auxiliá-lo(a) nesta sessão?')}`;
-  } else {
-    text = `${name ? `${t('Olá')}, ${name}!` : `${t('Olá')}!`} ${t('Sou o Assistente Flash, seu assistente no PCP e chão de fábrica.')}\n\n${t('Posso tirar dúvidas sobre a produção, analisar a operação, checar qualquer OP ou te guiar pelo sistema. Como posso te ajudar hoje?')}`;
-  }
-  return {
-    id: 'welcome',
-    sender: 'assistant',
-    text,
-    timestamp: currentTime(),
-  };
-}
-
 const quickQuestions = [
   { label: 'Status da produção', prompt: 'Como está o status geral da produção?' },
   { label: 'OPs atrasadas', prompt: 'Quais OPs estão atrasadas?' },
@@ -123,7 +82,14 @@ const quickQuestions = [
   { label: 'Estoque crítico', prompt: 'Quais itens de estoque estão abaixo do mínimo?' },
 ];
 
-function getAssistantActivityStages(message: string, isAudio: boolean): string[] {
+function getAssistantActivityStages(message: string, isAudio: boolean, imageCount = 0): string[] {
+  if (imageCount > 0) {
+    return [
+      t(imageCount > 1 ? 'Lendo as imagens enviadas…' : 'Lendo a imagem enviada…'),
+      t('Identificando códigos, dados e textos visíveis…'),
+      t('Preparando a análise operacional…'),
+    ];
+  }
   if (isAudio) {
     return [t('Ouvindo seu áudio…'), t('Interpretando sua mensagem de voz…'), t('Preparando uma resposta…')];
   }
@@ -212,11 +178,17 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
   });
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const streamingAbortRef = useRef<(() => void) | null>(null);
+  const syncInstanceIdRef = useRef(`widget-${Math.random().toString(36).slice(2, 9)}`);
   const [conversations, setConversations] = useState<Conversation[]>(() =>
-    loadConversations(currentUser?.uid, currentUser?.name, personality),
+    loadLocalConversations(currentUser?.uid, currentUser?.name, personality),
   );
   const [activeConversationId, setActiveConversationId] = useState(() => conversations[0]?.id || '');
   const [messages, setMessages] = useState<Message[]>(() => conversations[0]?.messages || [makeWelcome(currentUser?.name, personality)]);
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const loadingRef = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
@@ -224,6 +196,14 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
   const [loading, setLoading] = useState(false);
   const [showAssistantActivity, setShowAssistantActivity] = useState(false);
   const [assistantActivity, setAssistantActivity] = useState(t('Assistente Flash digitando…'));
+
+  const [pendingImages, setPendingImages] = useState<PendingWidgetImage[]>([]);
+  const [imageAttachError, setImageAttachError] = useState('');
+  const [editingImagesOpen, setEditingImagesOpen] = useState(false);
+  const [enlargedImageUrl, setEnlargedImageUrl] = useState<string | null>(null);
+  const pendingImagesRef = useRef<PendingWidgetImage[]>([]);
+  pendingImagesRef.current = pendingImages;
+  const sentBlobUrlsRef = useRef<string[]>([]);
 
   useEffect(() => {
     if (isOpen && startFullScreenOnOpen) setFullScreen(true);
@@ -234,7 +214,9 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
   const [speechSupported, setSpeechSupported] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const speechRecognitionRef = useRef<any>(null);
+  useAutoResizeTextarea(inputRef, inputValue, 150);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const [editingText, setEditingText] = useState(false);
@@ -300,6 +282,8 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
       streamingAbortRef.current?.();
       if (activityTimerRef.current !== null) window.clearInterval(activityTimerRef.current);
       if (activityVisibilityTimerRef.current !== null) window.clearTimeout(activityVisibilityTimerRef.current);
+      pendingImagesRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      sentBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     };
   }, []);
 
@@ -310,8 +294,10 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
       const nextConversation: Conversation = {
         id: activeConversationId,
         title,
-        updatedAt: new Date().toISOString(),
-        messages: messages.slice(-MAX_SAVED_MESSAGES).map(({ audioUrl: _audioUrl, ...message }) => message),
+        updatedAt: existing
+          ? (previous.find((c) => c.id === activeConversationId)?.updatedAt || new Date().toISOString())
+          : new Date().toISOString(),
+        messages: messages.slice(-MAX_SAVED_MESSAGES).map(({ audioUrl: _audioUrl, imageUrls: _imageUrls, ...message }) => message),
       };
       const updated = existing
         ? previous.map((conversation) => conversation.id === activeConversationId ? nextConversation : conversation)
@@ -321,12 +307,56 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
   }, [messages, activeConversationId]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(conversationStorageKey(currentUser?.uid), JSON.stringify(conversations));
-    } catch {
-      // Keep the conversation usable when browser storage is full or unavailable.
-    }
+    saveLocalConversations(currentUser?.uid, conversations);
   }, [conversations, currentUser?.uid]);
+
+  useEffect(() => {
+    return subscribeCopilotSync(syncInstanceIdRef.current, (synced) => {
+      if (!synced.length) return;
+      setConversations(synced);
+      const current = synced.find((c) => c.id === activeConversationIdRef.current);
+      if (current && !loadingRef.current) {
+        setMessages(current.messages);
+      } else if (!current && !loadingRef.current) {
+        setActiveConversationId(synced[0].id);
+        setMessages(synced[0].messages);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser?.uid || api.isLocalPreviewSession()) {
+      const localList = loadLocalConversations(currentUser?.uid, currentUser?.name, personality);
+      setConversations(localList);
+      setActiveConversationId(localList[0]?.id || '');
+      setMessages(localList[0]?.messages || [makeWelcome(currentUser?.name, personality)]);
+      return;
+    }
+
+    let cancelled = false;
+    void hydrateCopilotConversationsFromServer(currentUser.uid, currentUser.name, personality)
+      .then((serverConvs) => {
+        if (cancelled || loadingRef.current || !serverConvs.length) return;
+        setConversations(serverConvs);
+        const currentIsEmptyDraft = messagesRef.current.length <= 1 && messagesRef.current[0]?.id === 'welcome';
+        const match = serverConvs.find((c) => c.id === activeConversationIdRef.current);
+        if (match) {
+          if (match.messages.length > messagesRef.current.length || currentIsEmptyDraft) {
+            setMessages(match.messages);
+          }
+        } else if (currentIsEmptyDraft) {
+          setActiveConversationId(serverConvs[0].id);
+          setMessages(serverConvs[0].messages);
+        }
+      })
+      .catch(() => {
+        // Keep local cache usable if offline or transiently unavailable.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.uid, isOpen]);
 
   const handlePersonalityChange = (newMode: PersonalityMode) => {
     setPersonality(newMode);
@@ -369,13 +399,18 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (enlargedImageUrl) {
+          setEnlargedImageUrl(null);
+          return;
+        }
+        if (editingImagesOpen) return;
         if (fullScreen) setFullScreen(false);
         else onToggle();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, fullScreen, onToggle]);
+  }, [isOpen, fullScreen, onToggle, enlargedImageUrl, editingImagesOpen]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -403,9 +438,75 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
     };
   }, []);
 
-  const handleSendMessage = async (suggestedText?: string, audioBlob?: Blob) => {
+  const appendImageFiles = async (rawFiles: File[]) => {
+    if (!rawFiles.length || loading) return;
+    setImageAttachError('');
+    const normalized = await normalizeImageFilesForUpload(rawFiles);
+    if (!normalized.length) {
+      setImageAttachError(t('Selecione imagens válidas nos formatos PNG, JPEG ou WebP.'));
+      return;
+    }
+    const oversized = normalized.find((file) => file.size > 5 * 1024 * 1024);
+    if (oversized) {
+      setImageAttachError(t('A imagem excede o limite máximo de 5 MB.'));
+      return;
+    }
+    setPendingImages((previous) => {
+      const remaining = Math.max(0, MAX_ASSISTANT_IMAGES - previous.length);
+      if (remaining === 0) {
+        setImageAttachError(t('Limite de 4 imagens por envio atingido.'));
+        return previous;
+      }
+      if (normalized.length > remaining) {
+        setImageAttachError(t('Limite de 4 imagens por envio atingido.'));
+      }
+      const additions = normalized.slice(0, remaining).map((file, idx) => ({
+        id: `widget-img-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      }));
+      return [...previous, ...additions];
+    });
+  };
+
+  const removePendingImage = (imageId: string) => {
+    setImageAttachError('');
+    setPendingImages((previous) => {
+      const target = previous.find((item) => item.id === imageId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return previous.filter((item) => item.id !== imageId);
+    });
+  };
+
+  const handleComposerPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = extractClipboardImageFiles(event.clipboardData);
+    if (!pasted.length) return;
+    event.preventDefault();
+    void appendImageFiles(pasted);
+  };
+
+  const canHandleWindowPaste = isOpen && !historyOpen && !settingsOpen && !editingImagesOpen && !enlargedImageUrl && !loading;
+  useEffect(() => {
+    if (!canHandleWindowPaste) return;
+    const onWindowPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented) return;
+      const pasted = extractClipboardImageFiles(event.clipboardData);
+      if (!pasted.length) return;
+      event.preventDefault();
+      void appendImageFiles(pasted);
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [canHandleWindowPaste]);
+
+  const handleSendMessage = async (
+    suggestedText?: string,
+    audioBlob?: Blob,
+    overrideImages?: File[],
+  ) => {
+    const imagesToSend = overrideImages ?? pendingImages.map((item) => item.file);
     const text = (suggestedText ?? inputValue).trim();
-    if ((!text && !audioBlob) || loading) return;
+    if ((!text && !audioBlob && imagesToSend.length === 0) || loading) return;
 
     if (streamingAbortRef.current) {
       streamingAbortRef.current();
@@ -416,10 +517,35 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
       .filter((item) => item.id !== 'welcome' && !item.error)
       .slice(-10)
       .map((item) => ({ role: item.sender === 'user' ? 'user' as const : 'model' as const, text: item.text }));
-    const userMessage: Message = { id: `user-${Date.now()}`, sender: 'user', text: text || 'Mensagem de áudio', timestamp: currentTime(), audioUrl: audioBlob ? URL.createObjectURL(audioBlob) : undefined };
-    setMessages((previous) => [...previous, userMessage]);
+
+    const bubbleImageUrls = imagesToSend.map((file) => {
+      const url = URL.createObjectURL(file);
+      sentBlobUrlsRef.current.push(url);
+      return url;
+    });
+
+    const nowIso = new Date().toISOString();
+    const userMessage: Message = {
+      id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sender: 'user',
+      text: text || (imagesToSend.length > 0 ? t('Imagem enviada para análise') : 'Mensagem de áudio'),
+      timestamp: currentTime(),
+      createdAt: nowIso,
+      audioUrl: audioBlob ? URL.createObjectURL(audioBlob) : undefined,
+      imageUrls: bubbleImageUrls.length ? bubbleImageUrls : undefined,
+      imageCount: bubbleImageUrls.length || undefined,
+    };
+    const previousMessages = messagesRef.current;
+    const targetConvId = activeConversationIdRef.current;
+    const nextWithUser = [...previousMessages, userMessage];
+    setMessages(nextWithUser);
     setInputValue('');
-    const activityStages = getAssistantActivityStages(text, Boolean(audioBlob));
+    setImageAttachError('');
+    if (!overrideImages && pendingImages.length > 0) {
+      pendingImages.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      setPendingImages([]);
+    }
+    const activityStages = getAssistantActivityStages(text, Boolean(audioBlob), imagesToSend.length);
     let activityIndex = 0;
     setShowAssistantActivity(false);
     if (activityVisibilityTimerRef.current !== null) window.clearTimeout(activityVisibilityTimerRef.current);
@@ -438,57 +564,88 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
       activityIndex += 1;
       setAssistantActivity(activityStages[activityIndex]);
     }, 2200);
+    loadingRef.current = true;
     setLoading(true);
 
-    try {
-      const assistantMessageId = `assistant-${Date.now()}`;
-      if (!audioBlob) {
-        const response = await api.sendCopilotMessage(text, history, getAppLanguage(), personality);
-        setMessages((previous) => [
-          ...previous,
-          {
-            id: assistantMessageId,
-            sender: 'assistant',
-            text: response.reply,
-            timestamp: currentTime(),
-            mode: response.mode,
-            actions: response.actions,
-          },
-        ]);
-        setLoading(false);
-      } else {
-        const response = await api.sendCopilotAudio(audioBlob, history, getAppLanguage(), personality);
-        const fullText = response.reply;
-        setMessages((previous) => [
-          ...previous,
-          {
-            id: assistantMessageId,
-            sender: 'assistant',
-            text: fullText,
-            timestamp: currentTime(),
-            mode: response.mode,
-            actions: response.actions,
-          },
-        ]);
-        setLoading(false);
+    const persistTurn = async (assistantMessage: Message) => {
+      const updatedTimestamp = assistantMessage.createdAt || new Date().toISOString();
+      const updatedTitle = nextWithUser.find((m) => m.sender === 'user')?.text.trim().slice(0, 64) || t('Nova conversa');
+      const fullMessages = [...nextWithUser, assistantMessage].slice(-MAX_SAVED_MESSAGES);
+      setConversations((prev) => {
+        const nextList = prev.map((conv) =>
+          conv.id === targetConvId
+            ? { ...conv, title: updatedTitle, updatedAt: updatedTimestamp, messages: fullMessages }
+            : conv,
+        ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        broadcastCopilotSync(syncInstanceIdRef.current, nextList);
+        return nextList;
+      });
+      if (!api.isLocalPreviewSession() && currentUser?.uid) {
+        const welcomeSeed = previousMessages.length === 1 && previousMessages[0].id === 'welcome'
+          ? [previousMessages[0]]
+          : [];
+        const batch = [...welcomeSeed, userMessage, assistantMessage].map(toPersistedMessage);
+        try {
+          await api.appendCopilotMessages(targetConvId, batch, updatedTitle);
+        } catch {
+          // Non-blocking: local state/cache remains intact if persistence temporarily fails.
+        }
       }
+    };
+
+    try {
+      const assistantMessageId = `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let response: { reply: string; mode: 'gemini' | 'data_fallback'; actions?: Array<{ type: string; target: string; label: string }> };
+      if (imagesToSend.length > 0) {
+        response = await api.sendCopilotVision(imagesToSend, text, history, getAppLanguage(), personality);
+      } else if (!audioBlob) {
+        response = await api.sendCopilotMessage(text, history, getAppLanguage(), personality);
+      } else {
+        response = await api.sendCopilotAudio(audioBlob, history, getAppLanguage(), personality);
+      }
+      const assistantMessage: Message = {
+        id: assistantMessageId,
+        sender: 'assistant',
+        text: response.reply,
+        timestamp: currentTime(),
+        createdAt: new Date().toISOString(),
+        mode: response.mode,
+        actions: response.actions,
+      };
+      setMessages((previous) => [...previous, assistantMessage]);
+      setLoading(false);
+      loadingRef.current = false;
+      void persistTurn(assistantMessage);
     } catch (error: any) {
-      setMessages((previous) => [...previous, {
-        id: `assistant-error-${Date.now()}`,
+      const errorMessage: Message = {
+        id: `assistant-error-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         sender: 'assistant',
         text: error?.message || t('Não foi possível consultar o assistente agora. Verifique a conexão e tente novamente.'),
         timestamp: currentTime(),
+        createdAt: new Date().toISOString(),
         error: true,
-      }]);
+      };
+      setMessages((previous) => [...previous, errorMessage]);
+      void persistTurn(errorMessage);
     } finally {
       if (activityVisibilityTimerRef.current !== null) window.clearTimeout(activityVisibilityTimerRef.current);
       activityVisibilityTimerRef.current = null;
       setShowAssistantActivity(false);
       if (activityTimerRef.current !== null) window.clearInterval(activityTimerRef.current);
       activityTimerRef.current = null;
+      loadingRef.current = false;
       setLoading(false);
       setStreamingMessageId(null);
     }
+  };
+
+  const handleSendPreparedEditorImages = async (preparedItems: PreparedImageUpload[]) => {
+    const editedFiles = preparedItems.map((item) => item.file);
+    const caption = preparedItems.find((item) => item.caption?.trim())?.caption?.trim() || inputValue.trim();
+    pendingImages.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+    setPendingImages([]);
+    setEditingImagesOpen(false);
+    await handleSendMessage(caption, undefined, editedFiles);
   };
 
   const handleActionClick = (target: string) => {
@@ -501,12 +658,14 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
 
   const startNewConversation = () => {
     const conversation = createConversation(currentUser?.name, personality);
-    setConversations((previous) => [conversation, ...previous].slice(0, MAX_SAVED_CONVERSATIONS));
+    const nextList = [conversation, ...conversations].slice(0, MAX_SAVED_CONVERSATIONS);
+    setConversations(nextList);
     setActiveConversationId(conversation.id);
     setMessages(conversation.messages);
     setHistoryOpen(false);
     setSettingsOpen(false);
     setInputValue('');
+    broadcastCopilotSync(syncInstanceIdRef.current, nextList);
   };
 
   const openConversation = (conversation: Conversation) => {
@@ -519,14 +678,17 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
 
   const deleteConversation = (conversationId: string) => {
     const remaining = conversations.filter((conversation) => conversation.id !== conversationId);
+    const nextList = remaining.length ? remaining : [createConversation(currentUser?.name, personality)];
+    setConversations(nextList);
     if (conversationId === activeConversationId) {
-      const next = remaining[0] || createConversation(currentUser?.name, personality);
-      setConversations(remaining.length ? remaining : [next]);
+      const next = nextList[0];
       setActiveConversationId(next.id);
       setMessages(next.messages);
       setInputValue('');
-    } else {
-      setConversations(remaining);
+    }
+    broadcastCopilotSync(syncInstanceIdRef.current, nextList);
+    if (!api.isLocalPreviewSession() && currentUser?.uid) {
+      void api.deleteCopilotConversation(conversationId).catch(() => undefined);
     }
   };
 
@@ -778,7 +940,11 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-slate-800">{t('Histórico de conversas')}</h3>
-                  <p className="mt-0.5 text-[11px] text-slate-500">{t('Conversas salvas neste navegador')}</p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    {api.isLocalPreviewSession()
+                      ? t('Conversas salvas neste navegador')
+                      : t('Histórico sincronizado na sua conta (até 90 dias)')}
+                  </p>
                 </div>
                 <button type="button" onClick={startNewConversation} disabled={loading} className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-400 px-2.5 py-2 text-[11px] font-semibold text-slate-950 transition hover:bg-amber-300 disabled:opacity-50">
                   <MessageSquarePlus className="h-3.5 w-3.5" />{t('Nova conversa')}
@@ -811,13 +977,54 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
                     <img src="/assets/flash-symbol.png" alt="" aria-hidden="true" className="h-4 w-4 object-contain" />
                   </div>
                 )}
-                <div className={`min-w-0 max-w-[88%] space-y-1.5 ${message.sender === 'user' ? 'text-right' : ''}`}>
-                  <div className={`rounded-2xl px-3.5 py-2.5 text-[13px] shadow-sm ${message.sender === 'user'
+                <div className={`flex min-w-0 max-w-[88%] flex-col space-y-1.5 ${message.sender === 'user' ? 'items-end text-right' : 'items-start'}`}>
+                  <div className={`w-fit max-w-full rounded-2xl px-3.5 py-2.5 text-[13px] shadow-sm ${message.sender === 'user'
                     ? 'rounded-tr-sm bg-amber-400 text-slate-950'
                     : message.error
                       ? 'rounded-tl-sm border border-rose-200 bg-rose-50 text-rose-900'
                       : 'rounded-tl-sm border border-[#E7ECF1] bg-white text-[#263548]'}`}>
-                    <div className="space-y-1">
+                    <div className="space-y-1.5 text-left">
+                      {message.forwardedFrom && (
+                        <div className="rounded-lg border-l-2 border-slate-900/45 bg-black/10 px-2.5 py-1.5 text-xs">
+                          <p className="flex items-center gap-1 text-[10px] font-bold text-slate-900/80">
+                            <Forward size={11} aria-hidden="true" />
+                            <span>{t('Encaminhada de')} {message.forwardedFrom.authorName}</span>
+                          </p>
+                          {message.forwardedFrom.body && (
+                            <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-[11px] font-normal text-slate-900/85">
+                              {message.forwardedFrom.body}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {message.imageUrls && message.imageUrls.length > 0 ? (
+                        <div className={`grid gap-1.5 pb-1 ${message.imageUrls.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                          {message.imageUrls.map((imgUrl, idx) => (
+                            <button
+                              key={`${message.id}-img-${idx}`}
+                              type="button"
+                              onClick={() => setEnlargedImageUrl(imgUrl)}
+                              title={t('Ampliar imagem')}
+                              className="group relative overflow-hidden rounded-xl border border-black/10 bg-black/5 text-left transition hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+                            >
+                              <img
+                                src={imgUrl}
+                                alt={`${t('Imagem')} ${idx + 1}`}
+                                className="max-h-48 w-full object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      ) : message.imageCount && message.imageCount > 0 ? (
+                        <div className="inline-flex items-center gap-1.5 rounded-lg bg-black/10 px-2 py-1 text-[11px] font-semibold">
+                          <ImageIcon size={13} />
+                          <span>
+                            {message.imageCount === 1
+                              ? t('1 imagem enviada nesta mensagem')
+                              : `${message.imageCount} ${t('imagens enviadas nesta mensagem')}`}
+                          </span>
+                        </div>
+                      ) : null}
                       {renderMessageText(message.text)}
                       {message.audioUrl && <audio controls preload="metadata" src={message.audioUrl} className="mt-2 max-w-full" />}
                       {streamingMessageId === message.id && (
@@ -878,18 +1085,127 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
               </div>
             )}
             <form onSubmit={(event) => { event.preventDefault(); void handleSendMessage(); }} className={`mx-auto flex w-full flex-col gap-2 ${fullScreen ? 'max-w-4xl' : ''}`}>
+              {imageAttachError && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+                  <span>{imageAttachError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setImageAttachError('')}
+                    aria-label={t('Fechar')}
+                    className="rounded p-0.5 hover:bg-rose-100"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
+
+              {pendingImages.length > 0 && (
+                <div
+                  data-assistant-image-strip
+                  className="flex items-center gap-2 overflow-x-auto pb-1"
+                >
+                  {pendingImages.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-[#DCE3EB] bg-white shadow-xs"
+                    >
+                      <img
+                        src={item.previewUrl}
+                        alt={`${t('Imagem')} ${idx + 1}`}
+                        className="h-full w-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setEditingImagesOpen(true)}
+                        disabled={loading}
+                        title={t('Pré-visualizar e editar imagem antes de enviar')}
+                        aria-label={t('Pré-visualizar e editar imagem antes de enviar')}
+                        className="absolute bottom-1 left-1 flex h-5 w-5 items-center justify-center rounded-md bg-slate-900/75 text-white transition hover:bg-slate-900"
+                      >
+                        <PenLine size={10} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removePendingImage(item.id)}
+                        disabled={loading}
+                        title={t('Remover imagem')}
+                        aria-label={t('Remover imagem')}
+                        className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/80 text-white transition hover:bg-rose-600"
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  ))}
+                  {pendingImages.length < MAX_ASSISTANT_IMAGES && (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={loading}
+                      title={t('Adicionar mais imagens')}
+                      aria-label={t('Adicionar mais imagens')}
+                      className="flex h-14 w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-[#B8C4D4] text-slate-500 transition hover:border-amber-500 hover:text-amber-700"
+                    >
+                      <Plus size={15} />
+                      <span className="text-[10px] font-semibold">
+                        {pendingImages.length}/{MAX_ASSISTANT_IMAGES}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div
                 data-chat-composer-pill
-                className="flex min-h-12 w-full items-center gap-1.5 rounded-full border border-[#D0D5DC] bg-white px-2 shadow-sm transition-colors focus-within:border-[#B8891F] focus-within:ring-2 focus-within:ring-amber-400/20"
+                className="flex min-h-12 w-full items-end gap-1 rounded-[24px] border border-[#D0D5DC] bg-white px-2 py-1 shadow-sm transition-colors focus-within:border-[#B8891F] focus-within:ring-2 focus-within:ring-amber-400/20"
               >
                 <EmojiPicker
                   buttonClassName="!border-transparent !bg-transparent hover:!border-transparent hover:!bg-[#F1F4F7]"
                   onSelect={emoji => setInputValue(value => `${value}${emoji}`.slice(0, 4000))}
                 />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  multiple
+                  className="hidden"
+                  onChange={(event) => {
+                    const picked = Array.from(event.target.files || []);
+                    event.target.value = '';
+                    if (picked.length) void appendImageFiles(picked);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={loading || pendingImages.length >= MAX_ASSISTANT_IMAGES}
+                  onClick={() => fileInputRef.current?.click()}
+                  title={t('Anexar imagem para leitura (ou Ctrl+V)')}
+                  aria-label={t('Anexar imagem para leitura')}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-[#F1F4F7] hover:text-[#263548] disabled:opacity-40"
+                >
+                  <ImagePlus size={18} />
+                </button>
+                {speechSupported && (
+                  <button
+                    type="button"
+                    onClick={toggleListening}
+                    disabled={loading}
+                    aria-pressed={isListening}
+                    title={t(isListening ? 'Parar ditado' : 'Ditar texto por voz')}
+                    aria-label={t(isListening ? 'Parar ditado' : 'Ditar texto por voz')}
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
+                      isListening
+                        ? 'bg-rose-100 text-rose-700 animate-pulse'
+                        : 'text-slate-500 hover:bg-[#F1F4F7] hover:text-[#263548]'
+                    }`}
+                  >
+                    <AudioLines size={17} />
+                  </button>
+                )}
                 <textarea
                   ref={inputRef}
                   value={inputValue}
                   onChange={(event) => setInputValue(event.target.value)}
+                  onPaste={handleComposerPaste}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                       event.preventDefault();
@@ -904,27 +1220,11 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
                   maxLength={4000}
                   rows={1}
                   disabled={loading}
-                  placeholder={t('Digite uma mensagem')}
+                  placeholder={pendingImages.length > 0 ? t('Pergunte sobre a imagem anexada…') : t('Digite uma mensagem')}
                   aria-label={t('Digite uma mensagem')}
-                  className="max-h-28 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-2.5 text-sm leading-5 text-[#263548] outline-none placeholder:text-slate-500 focus:ring-0 disabled:opacity-50"
+                  className="min-h-10 max-h-[150px] min-w-0 flex-1 resize-none border-0 bg-transparent px-1 py-2.5 text-sm leading-5 text-[#263548] outline-none placeholder:text-slate-500 focus:ring-0 disabled:opacity-50"
                 />
-                {speechSupported && !inputValue.trim() && (
-                  <button
-                    type="button"
-                    onClick={toggleListening}
-                    disabled={loading}
-                    title={t(isListening ? 'Parar ditado' : 'Ditar pergunta')}
-                    aria-label={t(isListening ? 'Parar ditado' : 'Ditar pergunta')}
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-                      isListening
-                        ? 'bg-rose-100 text-rose-700 animate-pulse'
-                        : 'text-slate-500 hover:bg-[#F1F4F7]'
-                    }`}
-                  >
-                    {isListening ? <MicOff size={17} /> : <Mic size={17} />}
-                  </button>
-                )}
-                {inputValue.trim() ? (
+                {inputValue.trim() || pendingImages.length > 0 ? (
                   <button
                     type="submit"
                     disabled={loading}
@@ -949,6 +1249,43 @@ export const FlashAssistantWidget: React.FC<FlashAssistantWidgetProps> = ({
             <p className="mt-2 text-center text-[10px] text-slate-400">{t('Confira informações críticas na tela de origem antes de agir.')}</p>
           </footer>}
           </div>
+
+          <PreSendImageModal
+            contained={fullScreen}
+            open={editingImagesOpen && pendingImages.length > 0}
+            files={pendingImages.map((item) => item.file)}
+            initialCaption={inputValue}
+            recipientLabel="Assistente Flash"
+            onClose={() => setEditingImagesOpen(false)}
+            onSend={handleSendPreparedEditorImages}
+          />
+
+          {enlargedImageUrl && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('Visualizador de imagens')}
+              onMouseDown={(e) => {
+                if (e.target === e.currentTarget) setEnlargedImageUrl(null);
+              }}
+              className="fixed inset-0 z-[95] flex items-center justify-center bg-black/85 p-4"
+            >
+              <button
+                type="button"
+                onClick={() => setEnlargedImageUrl(null)}
+                title={t('Fechar')}
+                aria-label={t('Fechar')}
+                className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
+              >
+                <X size={20} />
+              </button>
+              <img
+                src={enlargedImageUrl}
+                alt={t('Imagem')}
+                className="max-h-[88vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+              />
+            </div>
+          )}
         </motion.section>
       </>
     )}

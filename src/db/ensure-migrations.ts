@@ -16,6 +16,8 @@ const INCREMENTAL_SQL_FILES = [
   '20261113_occurrences_intelligent.sql',
   '20261114_notifications_push.sql',
   '20261117_private_media_storage.sql',
+  '20261119_smart_media_retention.sql',
+  '20261119_copilot_conversations.sql',
 ] as const;
 
 const REQUIRED_COLUMNS: Array<[string, string]> = [
@@ -26,6 +28,8 @@ const REQUIRED_COLUMNS: Array<[string, string]> = [
   ['communication_group_members', 'history_cleared_at'],
   ['communication_direct_messages', 'reply_to_message_id'],
   ['communication_direct_messages', 'audio_storage_path'],
+  ['communication_direct_messages', 'transcription_text'],
+  ['communication_direct_messages', 'retention_status'],
   ['communication_direct_messages', 'deleted_at'],
   ['communication_direct_messages', 'updated_at'],
   ['communication_direct_messages', 'attachment_type'],
@@ -33,6 +37,8 @@ const REQUIRED_COLUMNS: Array<[string, string]> = [
   ['communication_direct_messages', 'drawing_data'],
   ['communication_messages', 'reply_to_message_id'],
   ['communication_messages', 'audio_storage_path'],
+  ['communication_messages', 'transcription_text'],
+  ['communication_messages', 'retention_status'],
   ['communication_messages', 'deleted_at'],
   ['communication_messages', 'updated_at'],
   ['communication_messages', 'attachment_type'],
@@ -41,10 +47,19 @@ const REQUIRED_COLUMNS: Array<[string, string]> = [
   ['communication_message_reactions', 'direct_message_id'],
   ['production_occurrences', 'code'],
   ['production_occurrences', 'source_message_id'],
+  ['occurrence_attachments', 'storage_url'],
+  ['occurrence_attachments', 'original_image_url'],
+  ['occurrence_attachments', 'transcription_text'],
+  ['occurrence_attachments', 'storage_bucket'],
+  ['occurrence_attachments', 'retention_status'],
   ['notifications', 'id'],
   ['push_subscriptions', 'endpoint'],
   ['notification_preferences', 'scope'],
   ['private_media_objects', 'object_path'],
+  ['media_retention_log', 'status'],
+  ['storage_usage_snapshots', 'database_bytes'],
+  ['copilot_conversations', 'title'],
+  ['copilot_messages', 'client_message_id'],
 ];
 
 async function hasAllRequiredColumns(): Promise<boolean> {

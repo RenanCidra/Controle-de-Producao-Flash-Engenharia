@@ -1,18 +1,30 @@
 import React from 'react';
 import type { DrawingOverlayData, DrawingStroke } from '../api.ts';
+import type { EditorStroke } from '../lib/image-editor.ts';
+
+type OverlayStroke = DrawingStroke | EditorStroke;
 
 interface DrawingOverlaySvgProps {
-  drawingData?: DrawingOverlayData | null;
+  drawingData?: DrawingOverlayData | { strokes: OverlayStroke[] } | null;
   aspectWidth?: number;
   aspectHeight?: number;
   className?: string;
 }
 
-function renderStroke(stroke: DrawingStroke, w: number, h: number) {
+function renderStroke(stroke: OverlayStroke, w: number, h: number) {
   const strokePx = Math.max(2, stroke.width * Math.min(w, h));
   const color = stroke.color || '#EF4444';
+  const fillColor = 'fillColor' in stroke ? stroke.fillColor : undefined;
+  const strokeOpacity =
+    'opacity' in stroke && typeof stroke.opacity === 'number'
+      ? stroke.opacity
+      : stroke.tool === 'highlighter'
+        ? 0.42
+        : 1;
+  const hasOutline = Boolean(color && color !== 'transparent');
+  const hasFill = Boolean(fillColor && fillColor !== 'transparent');
 
-  if (stroke.tool === 'pen' && stroke.points?.length) {
+  if ((stroke.tool === 'pen' || stroke.tool === 'highlighter') && stroke.points?.length) {
     if (stroke.points.length === 1) {
       const p = stroke.points[0];
       return (
@@ -22,6 +34,7 @@ function renderStroke(stroke: DrawingStroke, w: number, h: number) {
           cy={p.y * h}
           r={strokePx / 2}
           fill={color}
+          fillOpacity={strokeOpacity}
         />
       );
     }
@@ -34,9 +47,25 @@ function renderStroke(stroke: DrawingStroke, w: number, h: number) {
         d={d}
         fill="none"
         stroke={color}
+        strokeOpacity={strokeOpacity}
         strokeWidth={strokePx}
         strokeLinecap="round"
         strokeLinejoin="round"
+      />
+    );
+  }
+
+  if (stroke.tool === 'line' && stroke.start && stroke.end) {
+    return (
+      <line
+        key={stroke.id}
+        x1={stroke.start.x * w}
+        y1={stroke.start.y * h}
+        x2={stroke.end.x * w}
+        y2={stroke.end.y * h}
+        stroke={color}
+        strokeWidth={strokePx}
+        strokeLinecap="round"
       />
     );
   }
@@ -75,6 +104,26 @@ function renderStroke(stroke: DrawingStroke, w: number, h: number) {
     );
   }
 
+  if (stroke.tool === 'rect' && stroke.start && stroke.end) {
+    const x = Math.min(stroke.start.x, stroke.end.x) * w;
+    const y = Math.min(stroke.start.y, stroke.end.y) * h;
+    const rw = Math.max(4, Math.abs(stroke.end.x - stroke.start.x) * w);
+    const rh = Math.max(4, Math.abs(stroke.end.y - stroke.start.y) * h);
+    return (
+      <rect
+        key={stroke.id}
+        x={x}
+        y={y}
+        width={rw}
+        height={rh}
+        fill={hasFill ? fillColor : 'none'}
+        stroke={hasOutline ? color : 'none'}
+        strokeWidth={hasOutline ? strokePx : 0}
+        strokeLinejoin="round"
+      />
+    );
+  }
+
   if (stroke.tool === 'circle' && stroke.start && stroke.end) {
     const cx = ((stroke.start.x + stroke.end.x) / 2) * w;
     const cy = ((stroke.start.y + stroke.end.y) / 2) * h;
@@ -87,9 +136,9 @@ function renderStroke(stroke: DrawingStroke, w: number, h: number) {
         cy={cy}
         rx={rx}
         ry={ry}
-        fill="none"
-        stroke={color}
-        strokeWidth={strokePx}
+        fill={hasFill ? fillColor : 'none'}
+        stroke={hasOutline ? color : 'none'}
+        strokeWidth={hasOutline ? strokePx : 0}
       />
     );
   }
@@ -123,6 +172,22 @@ function renderStroke(stroke: DrawingStroke, w: number, h: number) {
           {stroke.text}
         </text>
       </g>
+    );
+  }
+
+  if (stroke.tool === 'emoji' && stroke.start && stroke.text) {
+    const fontSize = Math.max(24, Math.round(Math.min(w, h) * (stroke.width || 0.075)));
+    return (
+      <text
+        key={stroke.id}
+        x={stroke.start.x * w}
+        y={stroke.start.y * h}
+        fontSize={fontSize}
+        textAnchor="middle"
+        dominantBaseline="central"
+      >
+        {stroke.text}
+      </text>
     );
   }
 

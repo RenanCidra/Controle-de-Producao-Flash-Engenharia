@@ -3,16 +3,18 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
+  AudioLines,
   Briefcase,
-  Check,
   Coffee,
+  Forward,
   History,
+  Image as ImageIcon,
+  ImagePlus,
   MessageSquarePlus,
-  Mic,
-  MicOff,
   MoreVertical,
+  PenLine,
+  Plus,
   RotateCcw,
-  Send,
   Settings2,
   Sparkles,
   Trash2,
@@ -23,78 +25,71 @@ import { api, type AuthUser } from '../../api.ts';
 import { getAppLanguage, getIntlLocale, translateText } from '../../i18n/index.ts';
 import { AudioRecorderButton } from '../../components/AudioRecorderButton.tsx';
 import { EmojiPicker } from '../../components/EmojiPicker.tsx';
+import { PreSendImageModal, type PreparedImageUpload } from '../../components/PreSendImageModal.tsx';
 import { SendPlaneIcon } from '../../components/SendPlaneIcon.tsx';
+import { groupMessagesByDay } from '../../lib/chat-dates.ts';
+import { extractClipboardImageFiles, normalizeImageFilesForUpload } from '../../lib/image-editor.ts';
+import { useAutoResizeTextarea } from '../../lib/use-auto-resize-textarea.ts';
+import {
+  MAX_SAVED_CONVERSATIONS,
+  MAX_SAVED_MESSAGES,
+  broadcastCopilotSync,
+  createConversation,
+  displayModeStorageKey,
+  formatMessageTime,
+  hydrateCopilotConversationsFromServer,
+  loadLocalConversations,
+  makeWelcome,
+  personalityStorageKey,
+  saveLocalConversations,
+  subscribeCopilotSync,
+  toPersistedMessage,
+  type PersonalityMode,
+  type SharedAssistantConversation,
+  type SharedAssistantMessage,
+  type TypingDisplayMode,
+} from '../../lib/copilot-conversations.ts';
 
-export type PersonalityMode = 'direct' | 'casual' | 'formal';
-export type TypingDisplayMode = 'realtime' | 'instant';
+export type { PersonalityMode, TypingDisplayMode };
 
-interface AssistantMessage {
+export interface AssistantForwardPayload {
   id: string;
-  sender: 'user' | 'assistant';
-  text: string;
-  timestamp: string;
-  actions?: Array<{ type: string; target: string; label: string }>;
-  mode?: 'gemini' | 'data_fallback';
-  error?: boolean;
-  audioUrl?: string;
+  authorName: string;
+  body: string;
+  createdAt?: string;
+  hasImage?: boolean;
+  hasAudio?: boolean;
+  imageFiles?: File[];
+  imageLoading?: boolean;
+  imageError?: boolean;
 }
 
-interface AssistantConversation {
+type AssistantMessage = SharedAssistantMessage;
+
+interface PendingAssistantImage {
   id: string;
-  title: string;
-  updatedAt: string;
-  messages: AssistantMessage[];
+  file: File;
+  previewUrl: string;
+  forwardId?: string;
 }
+
+const MAX_ASSISTANT_IMAGES = 4;
+
+type AssistantConversation = SharedAssistantConversation;
 
 interface AssistantDirectChatProps {
   currentUser: AuthUser | null;
   initialPrompt?: string;
   onInitialPromptHandled?: () => void;
+  initialForward?: AssistantForwardPayload | null;
+  onInitialForwardHandled?: () => void;
   onNavigate?: (tab: string, options?: { op?: string; subTab?: string }) => void;
   onBackMobile: () => void;
 }
 
 const t = (text: string) => translateText(text);
-const currentTime = () => new Date().toLocaleTimeString(getIntlLocale(), { hour: '2-digit', minute: '2-digit' });
-const personalityStorageKey = (uid?: string) => `nexus_copilot_personality_${uid || 'guest'}`;
-const displayModeStorageKey = (uid?: string) => `nexus_copilot_display_mode_${uid || 'guest'}`;
-const conversationStorageKey = (uid?: string) => `nexus_copilot_conversations_${uid || 'guest'}`;
+const currentTime = () => formatMessageTime();
 const LEAVE_COMMUNICATIONS_CONFIRM_KEY = (uid?: string) => `nexus_communications_leave_confirm_${uid || 'guest'}`;
-const MAX_SAVED_CONVERSATIONS = 25;
-const MAX_SAVED_MESSAGES = 80;
-
-function createConversation(name?: string, mode: PersonalityMode = 'casual'): AssistantConversation {
-  return {
-    id: typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `conversation-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    title: t('Nova conversa'),
-    updatedAt: new Date().toISOString(),
-    messages: [makeWelcome(name, mode)],
-  };
-}
-
-function loadConversations(uid?: string, name?: string, mode: PersonalityMode = 'casual'): AssistantConversation[] {
-  if (typeof window === 'undefined') return [createConversation(name, mode)];
-  try {
-    const stored = localStorage.getItem(conversationStorageKey(uid));
-    const parsed = stored ? JSON.parse(stored) : null;
-    if (Array.isArray(parsed)) {
-      const valid = parsed.filter((item): item is AssistantConversation => Boolean(
-        item && typeof item.id === 'string' && typeof item.title === 'string'
-        && typeof item.updatedAt === 'string' && Array.isArray(item.messages)
-        && item.messages.every((message: any) => message && typeof message.id === 'string'
-          && (message.sender === 'user' || message.sender === 'assistant')
-          && typeof message.text === 'string' && typeof message.timestamp === 'string'),
-      )).slice(0, MAX_SAVED_CONVERSATIONS).map((item) => ({
-        ...item,
-        messages: item.messages.slice(-MAX_SAVED_MESSAGES),
-      }));
-      if (valid.length) return valid;
-    }
-  } catch {
-    // Storage may be unavailable or invalid.
-  }
-  return [createConversation(name, mode)];
-}
 
 const personalityOptions: Array<{
   value: PersonalityMode;
@@ -107,23 +102,6 @@ const personalityOptions: Array<{
   { value: 'formal', label: 'Formal', description: 'Formal: tom executivo, corporativo e técnico', Icon: Briefcase },
 ];
 
-function makeWelcome(name?: string, mode: PersonalityMode = 'casual'): AssistantMessage {
-  let text = '';
-  if (mode === 'direct') {
-    text = `${name ? `${t('Olá')}, ${name}.` : `${t('Olá')}.`} ${t('Assistente Flash conectado no modo Direto. Pergunte sobre OPs, ocorrências ou estoques.')}`;
-  } else if (mode === 'formal') {
-    text = `${name ? `${t('Prezado(a)')} ${name},` : `${t('Prezado(a)')},`} ${t('Prezado(a), sou o Assistente Flash, focado em planejamento e controle da produção industrial. Como posso auxiliá-lo(a) nesta sessão?')}`;
-  } else {
-    text = `${name ? `${t('Olá')}, ${name}!` : `${t('Olá')}!`} ${t('Sou o Assistente Flash, seu assistente no PCP e chão de fábrica.')}\n\n${t('Posso tirar dúvidas sobre a produção, analisar a operação, checar qualquer OP ou te guiar pelo sistema. Como posso te ajudar hoje?')}`;
-  }
-  return {
-    id: 'welcome',
-    sender: 'assistant',
-    text,
-    timestamp: currentTime(),
-  };
-}
-
 const quickQuestions = [
   { label: 'Status da produção', prompt: 'Como está o status geral da produção?' },
   { label: 'OPs atrasadas', prompt: 'Quais OPs estão atrasadas?' },
@@ -131,7 +109,14 @@ const quickQuestions = [
   { label: 'Estoque crítico', prompt: 'Quais itens de estoque estão abaixo do mínimo?' },
 ];
 
-function getAssistantActivityStages(message: string, isAudio: boolean): string[] {
+function getAssistantActivityStages(message: string, isAudio: boolean, imageCount = 0): string[] {
+  if (imageCount > 0) {
+    return [
+      t(imageCount > 1 ? 'Lendo as imagens enviadas…' : 'Lendo a imagem enviada…'),
+      t('Identificando códigos, dados e textos visíveis…'),
+      t('Preparando a análise operacional…'),
+    ];
+  }
   if (isAudio) {
     return [t('Ouvindo seu áudio…'), t('Interpretando sua mensagem de voz…'), t('Preparando uma resposta…')];
   }
@@ -184,6 +169,8 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
   currentUser,
   initialPrompt,
   onInitialPromptHandled,
+  initialForward,
+  onInitialForwardHandled,
   onNavigate,
   onBackMobile,
 }) => {
@@ -202,11 +189,17 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
     return 'realtime';
   });
 
+  const syncInstanceIdRef = useRef(`direct-${Math.random().toString(36).slice(2, 9)}`);
   const [conversations, setConversations] = useState<AssistantConversation[]>(() =>
-    loadConversations(currentUser?.uid, currentUser?.name, personality),
+    loadLocalConversations(currentUser?.uid, currentUser?.name, personality),
   );
   const [activeConversationId, setActiveConversationId] = useState(() => conversations[0]?.id || '');
   const [messages, setMessages] = useState<AssistantMessage[]>(() => conversations[0]?.messages || [makeWelcome(currentUser?.name, personality)]);
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const loadingRef = useRef(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const streamingAbortRef = useRef<(() => void) | null>(null);
 
@@ -228,32 +221,109 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
     return () => window.removeEventListener('keydown', handleEscape);
   }, [pendingAction]);
 
+  const [forwardedMessage, setForwardedMessage] = useState<AssistantForwardPayload | null>(null);
+  const handledForwardIdRef = useRef<string | null>(null);
+  const attachedForwardImageIdRef = useRef<string | null>(null);
+  const [pendingImages, setPendingImages] = useState<PendingAssistantImage[]>([]);
+  const [imageAttachError, setImageAttachError] = useState('');
+  const [editingImagesOpen, setEditingImagesOpen] = useState(false);
+  const [enlargedImageUrl, setEnlargedImageUrl] = useState<string | null>(null);
+  const pendingImagesRef = useRef<PendingAssistantImage[]>([]);
+  pendingImagesRef.current = pendingImages;
+  const sentBlobUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    if (!enlargedImageUrl) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEnlargedImageUrl(null);
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [enlargedImageUrl]);
+
+  useEffect(() => {
+    return () => {
+      pendingImagesRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      sentBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
   const activityTimerRef = useRef<number | null>(null);
   const activityVisibilityTimerRef = useRef<number | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [speechSupported, setSpeechSupported] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const speechRecognitionRef = useRef<any>(null);
 
   useEffect(() => {
     if (activeConversationId) {
       setConversations((prev) =>
-        prev.map((c) => (c.id === activeConversationId ? { ...c, messages, updatedAt: new Date().toISOString() } : c)),
+        prev.map((c) => {
+          if (c.id !== activeConversationId) return c;
+          const derivedTitle = messages.find((m) => m.sender === 'user')?.text.trim().slice(0, 64)
+            || (messages.some((m) => m.forwardedFrom) ? t('Mensagem encaminhada') : c.title);
+          return { ...c, title: derivedTitle, messages };
+        }),
       );
     }
   }, [messages, activeConversationId]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && currentUser?.uid) {
-      try {
-        localStorage.setItem(conversationStorageKey(currentUser.uid), JSON.stringify(conversations.slice(0, MAX_SAVED_CONVERSATIONS)));
-      } catch {
-        // Storage unavailable
-      }
-    }
+    saveLocalConversations(currentUser?.uid, conversations);
   }, [conversations, currentUser?.uid]);
+
+  useEffect(() => {
+    return subscribeCopilotSync(syncInstanceIdRef.current, (synced) => {
+      if (!synced.length) return;
+      setConversations(synced);
+      const current = synced.find((c) => c.id === activeConversationIdRef.current);
+      if (current && !loadingRef.current) {
+        setMessages(current.messages);
+      } else if (!current && !loadingRef.current) {
+        setActiveConversationId(synced[0].id);
+        setMessages(synced[0].messages);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser?.uid || api.isLocalPreviewSession()) {
+      const localList = loadLocalConversations(currentUser?.uid, currentUser?.name, personality);
+      setConversations(localList);
+      setActiveConversationId(localList[0]?.id || '');
+      setMessages(localList[0]?.messages || [makeWelcome(currentUser?.name, personality)]);
+      return;
+    }
+
+    let cancelled = false;
+    void hydrateCopilotConversationsFromServer(currentUser.uid, currentUser.name, personality)
+      .then((serverConvs) => {
+        if (cancelled || loadingRef.current || !serverConvs.length) return;
+        setConversations(serverConvs);
+        const currentIsEmptyDraft = messagesRef.current.length <= 1 && messagesRef.current[0]?.id === 'welcome';
+        const match = serverConvs.find((c) => c.id === activeConversationIdRef.current);
+        if (match) {
+          if (match.messages.length > messagesRef.current.length || currentIsEmptyDraft) {
+            setMessages(match.messages);
+          }
+        } else if (currentIsEmptyDraft) {
+          setActiveConversationId(serverConvs[0].id);
+          setMessages(serverConvs[0].messages);
+        }
+      })
+      .catch(() => {
+        // Keep local cache usable if offline.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.uid]);
+
+  useAutoResizeTextarea(inputRef, inputValue, 168);
 
   useEffect(() => {
     if (!initialPrompt) return;
@@ -261,6 +331,38 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
     requestAnimationFrame(() => inputRef.current?.focus());
     onInitialPromptHandled?.();
   }, [initialPrompt, onInitialPromptHandled]);
+
+  useEffect(() => {
+    if (!initialForward) return;
+    const isNewForward = handledForwardIdRef.current !== initialForward.id;
+    if (isNewForward) {
+      handledForwardIdRef.current = initialForward.id;
+      attachedForwardImageIdRef.current = null;
+      setImageAttachError('');
+      setForwardedMessage(initialForward);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    } else {
+      setForwardedMessage((prev) =>
+        prev && prev.id === initialForward.id
+          ? {
+              ...prev,
+              imageLoading: initialForward.imageLoading,
+              imageError: initialForward.imageError,
+              imageFiles: initialForward.imageFiles ?? prev.imageFiles,
+            }
+          : prev,
+      );
+    }
+
+    if (initialForward.imageFiles?.length && attachedForwardImageIdRef.current !== initialForward.id) {
+      attachedForwardImageIdRef.current = initialForward.id;
+      void appendImageFiles(initialForward.imageFiles, initialForward.id);
+    }
+
+    if (!initialForward.imageLoading) {
+      onInitialForwardHandled?.();
+    }
+  }, [initialForward, onInitialForwardHandled]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -331,9 +433,93 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
     }
   };
 
-  const handleSendMessage = async (suggestedText?: string, audioBlob?: Blob) => {
+  const appendImageFiles = async (rawFiles: File[], forwardId?: string) => {
+    if (!rawFiles.length || loading) return;
+    setImageAttachError('');
+    const normalized = await normalizeImageFilesForUpload(rawFiles);
+    if (!normalized.length) {
+      setImageAttachError(t('Selecione imagens válidas nos formatos PNG, JPEG ou WebP.'));
+      return;
+    }
+    const oversized = normalized.find((file) => file.size > 5 * 1024 * 1024);
+    if (oversized) {
+      setImageAttachError(t('A imagem excede o limite máximo de 5 MB.'));
+      return;
+    }
+    setPendingImages((prev) => {
+      const base = forwardId ? prev.filter((item) => item.forwardId !== forwardId) : prev;
+      if (forwardId) {
+        prev.filter((item) => item.forwardId === forwardId).forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      }
+      const remaining = Math.max(0, MAX_ASSISTANT_IMAGES - base.length);
+      if (remaining === 0) {
+        setImageAttachError(t('Limite de 4 imagens por envio atingido.'));
+        return base;
+      }
+      if (normalized.length > remaining) {
+        setImageAttachError(t('Limite de 4 imagens por envio atingido.'));
+      }
+      const additions = normalized.slice(0, remaining).map((file, idx) => ({
+        id: `img-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        forwardId,
+      }));
+      return [...base, ...additions];
+    });
+  };
+
+  const removePendingImage = (imageId: string) => {
+    setImageAttachError('');
+    setPendingImages((prev) => {
+      const target = prev.find((item) => item.id === imageId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== imageId);
+    });
+  };
+
+  const dismissForwardedMessage = () => {
+    const activeId = forwardedMessage?.id;
+    setForwardedMessage(null);
+    if (activeId) {
+      setPendingImages((prev) => {
+        prev.filter((item) => item.forwardId === activeId).forEach((item) => URL.revokeObjectURL(item.previewUrl));
+        return prev.filter((item) => item.forwardId !== activeId);
+      });
+    }
+  };
+
+  const handleComposerPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = extractClipboardImageFiles(event.clipboardData);
+    if (!pasted.length) return;
+    event.preventDefault();
+    void appendImageFiles(pasted);
+  };
+
+  const canHandleWindowPaste = !activeSidePanel && !pendingAction && !editingImagesOpen && !enlargedImageUrl && !loading;
+  useEffect(() => {
+    if (!canHandleWindowPaste) return;
+    const onWindowPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented) return;
+      const pasted = extractClipboardImageFiles(event.clipboardData);
+      if (!pasted.length) return;
+      event.preventDefault();
+      void appendImageFiles(pasted);
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [canHandleWindowPaste]);
+
+  const handleSendMessage = async (
+    suggestedText?: string,
+    audioBlob?: Blob,
+    overrideImages?: File[],
+  ) => {
+    const imagesToSend = overrideImages ?? pendingImages.map((item) => item.file);
+    const activeForward = !suggestedText && !audioBlob ? forwardedMessage : null;
+    if (activeForward?.imageLoading || loading) return;
     const text = (suggestedText ?? inputValue).trim();
-    if ((!text && !audioBlob) || loading) return;
+    if (!text && !audioBlob && imagesToSend.length === 0 && !activeForward) return;
 
     if (streamingAbortRef.current) {
       streamingAbortRef.current();
@@ -343,20 +529,74 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
     const history = messages
       .filter((item) => item.id !== 'welcome' && !item.error)
       .slice(-10)
-      .map((item) => ({ role: item.sender === 'user' ? ('user' as const) : ('model' as const), text: item.text }));
+      .map((item) => ({
+        role: item.sender === 'user' ? ('user' as const) : ('model' as const),
+        text: item.text || (item.forwardedFrom ? `[Encaminhada de ${item.forwardedFrom.authorName}: ${item.forwardedFrom.body || 'imagem'}]` : ''),
+      }))
+      .filter((item) => item.text.trim().length > 0);
 
+    const rawForwardedBody = activeForward?.body?.trim() || '';
+    const isPlaceholderImageCaption = Boolean(
+      activeForward?.hasImage && (rawForwardedBody === 'Imagem anexada' || rawForwardedBody === 'Print anexado'),
+    );
+    const cleanedForwardSnippet = isPlaceholderImageCaption ? '' : rawForwardedBody;
+
+    let promptForApi = text;
+    if (activeForward) {
+      const contextParts = [
+        `[Mensagem encaminhada da Central de Comunicação — enviada por ${activeForward.authorName}`,
+        activeForward.hasAudio
+          ? 'tipo: mensagem de áudio'
+          : cleanedForwardSnippet
+            ? `conteúdo original: "${cleanedForwardSnippet}"`
+            : activeForward.hasImage
+              ? 'com imagem anexa'
+              : '',
+      ].filter(Boolean);
+      const forwardHeader = `${contextParts.join(' | ')}]`;
+      promptForApi = text
+        ? `${forwardHeader}\n\nPergunta do usuário: ${text}`
+        : `${forwardHeader}\n\nAnalise esta mensagem encaminhada${imagesToSend.length > 0 ? ' e a imagem anexa' : ''}.`;
+    }
+
+    const bubbleImageUrls = imagesToSend.map((file) => {
+      const url = URL.createObjectURL(file);
+      sentBlobUrlsRef.current.push(url);
+      return url;
+    });
+
+    const nowIso = new Date().toISOString();
     const userMessage: AssistantMessage = {
-      id: `user-${Date.now()}`,
+      id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       sender: 'user',
-      text: text || 'Mensagem de áudio',
+      text: text || (activeForward ? '' : imagesToSend.length > 0 ? t('Imagem enviada para análise') : t('Mensagem de áudio')),
       timestamp: currentTime(),
+      createdAt: nowIso,
+      forwardedFrom: activeForward
+        ? {
+            authorName: activeForward.authorName,
+            body: activeForward.hasAudio ? t('Mensagem de áudio') : cleanedForwardSnippet || undefined,
+            hasAudio: activeForward.hasAudio,
+          }
+        : undefined,
       audioUrl: audioBlob ? URL.createObjectURL(audioBlob) : undefined,
+      imageUrls: bubbleImageUrls.length ? bubbleImageUrls : undefined,
+      imageCount: bubbleImageUrls.length || undefined,
     };
 
-    setMessages((prev) => [...prev, userMessage]);
+    const previousMessages = messagesRef.current;
+    const targetConvId = activeConversationIdRef.current;
+    const nextWithUser = [...previousMessages, userMessage];
+    setMessages(nextWithUser);
     setInputValue('');
+    setImageAttachError('');
+    if (activeForward) setForwardedMessage(null);
+    if (!overrideImages && pendingImages.length > 0) {
+      pendingImages.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      setPendingImages([]);
+    }
 
-    const activityStages = getAssistantActivityStages(text, Boolean(audioBlob));
+    const activityStages = getAssistantActivityStages(promptForApi || text, Boolean(audioBlob), imagesToSend.length);
     let activityIndex = 0;
     setShowAssistantActivity(false);
     if (activityVisibilityTimerRef.current !== null) window.clearTimeout(activityVisibilityTimerRef.current);
@@ -376,60 +616,89 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
       setAssistantActivity(activityStages[activityIndex]);
     }, 2200);
 
+    loadingRef.current = true;
     setLoading(true);
 
-    try {
-      const assistantMessageId = `assistant-${Date.now()}`;
-      if (!audioBlob) {
-        const response = await api.sendCopilotMessage(text, history, getAppLanguage(), personality);
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: assistantMessageId,
-            sender: 'assistant',
-            text: response.reply,
-            timestamp: currentTime(),
-            mode: response.mode,
-            actions: response.actions,
-          },
-        ]);
-        setLoading(false);
-      } else {
-        const response = await api.sendCopilotAudio(audioBlob, history, getAppLanguage(), personality);
-        const fullText = response.reply;
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: assistantMessageId,
-            sender: 'assistant',
-            text: fullText,
-            timestamp: currentTime(),
-            mode: response.mode,
-            actions: response.actions,
-          },
-        ]);
-        setLoading(false);
+    const persistTurn = async (assistantMessage: AssistantMessage) => {
+      const updatedTimestamp = assistantMessage.createdAt || new Date().toISOString();
+      const updatedTitle = nextWithUser.find((m) => m.sender === 'user')?.text.trim().slice(0, 64)
+        || (nextWithUser.some((m) => m.forwardedFrom) ? t('Mensagem encaminhada') : t('Nova conversa'));
+      const fullMessages = [...nextWithUser, assistantMessage].slice(-MAX_SAVED_MESSAGES);
+      setConversations((prev) => {
+        const nextList = prev.map((conv) =>
+          conv.id === targetConvId
+            ? { ...conv, title: updatedTitle, updatedAt: updatedTimestamp, messages: fullMessages }
+            : conv,
+        ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        broadcastCopilotSync(syncInstanceIdRef.current, nextList);
+        return nextList;
+      });
+      if (!api.isLocalPreviewSession() && currentUser?.uid) {
+        const welcomeSeed = previousMessages.length === 1 && previousMessages[0].id === 'welcome'
+          ? [previousMessages[0]]
+          : [];
+        const batch = [...welcomeSeed, userMessage, assistantMessage].map(toPersistedMessage);
+        try {
+          await api.appendCopilotMessages(targetConvId, batch, updatedTitle);
+        } catch {
+          // Non-blocking: local state/cache remains intact.
+        }
       }
+    };
+
+    try {
+      const assistantMessageId = `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let response: { reply: string; mode: 'gemini' | 'data_fallback'; actions?: Array<{ type: string; target: string; label: string }> };
+      if (imagesToSend.length > 0) {
+        response = await api.sendCopilotVision(imagesToSend, promptForApi, history, getAppLanguage(), personality);
+      } else if (!audioBlob) {
+        response = await api.sendCopilotMessage(promptForApi, history, getAppLanguage(), personality);
+      } else {
+        response = await api.sendCopilotAudio(audioBlob, history, getAppLanguage(), personality);
+      }
+      const assistantMessage: AssistantMessage = {
+        id: assistantMessageId,
+        sender: 'assistant',
+        text: response.reply,
+        timestamp: currentTime(),
+        createdAt: new Date().toISOString(),
+        mode: response.mode,
+        actions: response.actions,
+      };
+      setMessages((prev) => [...prev, assistantMessage]);
+      setLoading(false);
+      loadingRef.current = false;
+      void persistTurn(assistantMessage);
     } catch (err: any) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `assistant-error-${Date.now()}`,
-          sender: 'assistant',
-          text: err?.message || t('Não foi possível consultar o assistente agora. Verifique a conexão e tente novamente.'),
-          timestamp: currentTime(),
-          error: true,
-        },
-      ]);
+      const errorMessage: AssistantMessage = {
+        id: `assistant-error-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        sender: 'assistant',
+        text: err?.message || t('Não foi possível consultar o assistente agora. Verifique a conexão e tente novamente.'),
+        timestamp: currentTime(),
+        createdAt: new Date().toISOString(),
+        error: true,
+      };
+      setMessages((prev) => [...prev, errorMessage]);
+      void persistTurn(errorMessage);
     } finally {
       if (activityVisibilityTimerRef.current !== null) window.clearTimeout(activityVisibilityTimerRef.current);
       activityVisibilityTimerRef.current = null;
       setShowAssistantActivity(false);
       if (activityTimerRef.current !== null) window.clearInterval(activityTimerRef.current);
       activityTimerRef.current = null;
+      loadingRef.current = false;
       setLoading(false);
       setStreamingMessageId(null);
     }
+  };
+
+  const handleSendPreparedEditorImages = async (preparedItems: PreparedImageUpload[]) => {
+    const editedFiles = preparedItems.map((item) => item.file);
+    const caption = preparedItems.find((item) => item.caption?.trim())?.caption?.trim() || inputValue.trim();
+    pendingImages.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+    setPendingImages([]);
+    setEditingImagesOpen(false);
+    await handleSendMessage(caption, undefined, editedFiles);
   };
 
   const executeNavigation = (target: string) => {
@@ -468,12 +737,15 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
 
   const startNewConversation = () => {
     const conv = createConversation(currentUser?.name, personality);
-    setConversations((prev) => [conv, ...prev].slice(0, MAX_SAVED_CONVERSATIONS));
+    const nextList = [conv, ...conversations].slice(0, MAX_SAVED_CONVERSATIONS);
+    setConversations(nextList);
     setActiveConversationId(conv.id);
     setMessages(conv.messages);
     setActiveSidePanel(null);
     setMenuOpen(false);
     setInputValue('');
+    dismissForwardedMessage();
+    broadcastCopilotSync(syncInstanceIdRef.current, nextList);
   };
 
   const openConversation = (conv: AssistantConversation) => {
@@ -484,23 +756,37 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
   };
 
   const deleteConversation = (id: string) => {
-    if (conversations.length <= 1) {
-      startNewConversation();
-      return;
-    }
     const filtered = conversations.filter((c) => c.id !== id);
-    setConversations(filtered);
+    const nextList = filtered.length ? filtered : [createConversation(currentUser?.name, personality)];
+    setConversations(nextList);
     if (activeConversationId === id) {
-      const next = filtered[0];
+      const next = nextList[0];
       setActiveConversationId(next.id);
       setMessages(next.messages);
+    }
+    broadcastCopilotSync(syncInstanceIdRef.current, nextList);
+    if (!api.isLocalPreviewSession() && currentUser?.uid) {
+      void api.deleteCopilotConversation(id).catch(() => undefined);
     }
   };
 
   const clearCurrentMessages = () => {
     const welcome = makeWelcome(currentUser?.name, personality);
+    const targetConvId = activeConversationIdRef.current;
+    const nowIso = new Date().toISOString();
     setMessages([welcome]);
+    setConversations((prev) => {
+      const nextList = prev.map((c) => (
+        c.id === targetConvId ? { ...c, title: t('Nova conversa'), updatedAt: nowIso, messages: [welcome] } : c
+      ));
+      broadcastCopilotSync(syncInstanceIdRef.current, nextList);
+      return nextList;
+    });
     setMenuOpen(false);
+    dismissForwardedMessage();
+    if (!api.isLocalPreviewSession() && currentUser?.uid && targetConvId) {
+      void api.clearCopilotConversation(targetConvId, toPersistedMessage(welcome)).catch(() => undefined);
+    }
   };
 
   return (
@@ -620,72 +906,124 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6" aria-live="polite">
             <div className="mx-auto max-w-4xl space-y-4">
-              {messages.map((message) => (
-                <article
-                  key={message.id}
-                  className={`flex gap-3 ${message.sender === 'user' ? 'justify-end' : 'justify-start'}`}
-                >
-                  {message.sender === 'assistant' && (
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 ring-1 ring-amber-400/80 shadow-sm">
-                      <img src="/assets/flash-symbol.png" alt="" aria-hidden="true" className="h-4 w-4 object-contain" />
+              {groupMessagesByDay(messages, (message) => message.createdAt).map((dayGroup) => (
+                <div key={dayGroup.dayKey} className="space-y-4">
+                  {dayGroup.label && (
+                    <div data-chat-date-pill className="pointer-events-none sticky top-1.5 z-[5] flex justify-center py-0.5">
+                      <span className="rounded-lg border border-[#D4DCE6] bg-white/95 px-3 py-1 text-[11px] font-medium text-slate-600 shadow-xs backdrop-blur-xs">
+                        {dayGroup.label}
+                      </span>
                     </div>
                   )}
-
-                  <div className={`min-w-0 max-w-[85%] space-y-1.5 ${message.sender === 'user' ? 'text-right' : ''}`}>
-                    <div
-                      className={`rounded-2xl px-4 py-3 text-[13px] shadow-sm leading-relaxed ${
-                        message.sender === 'user'
-                          ? 'rounded-tr-xs bg-amber-400 text-slate-950 font-medium'
-                          : message.error
-                            ? 'rounded-tl-xs border border-rose-200 bg-rose-50 text-rose-900'
-                            : 'rounded-tl-xs border border-[#E7ECF1] bg-white text-[#263548]'
-                      }`}
+                  {dayGroup.items.map((message) => (
+                    <article
+                      key={message.id}
+                      className={`flex gap-3 ${message.sender === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
-                      <div className="space-y-1.5">
-                        {renderMessageText(message.text)}
-                        {message.audioUrl && (
-                          <audio controls preload="metadata" src={message.audioUrl} className="mt-2 max-w-full" />
+                      {message.sender === 'assistant' && (
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 ring-1 ring-amber-400/80 shadow-sm">
+                          <img src="/assets/flash-symbol.png" alt="" aria-hidden="true" className="h-4 w-4 object-contain" />
+                        </div>
+                      )}
+
+                      <div className={`flex min-w-0 max-w-[85%] flex-col space-y-1.5 ${message.sender === 'user' ? 'items-end text-right' : 'items-start'}`}>
+                        <div
+                          className={`w-fit max-w-full rounded-2xl px-4 py-3 text-[13px] shadow-sm leading-relaxed ${
+                            message.sender === 'user'
+                              ? 'rounded-tr-xs bg-amber-400 text-slate-950 font-medium'
+                              : message.error
+                                ? 'rounded-tl-xs border border-rose-200 bg-rose-50 text-rose-900'
+                                : 'rounded-tl-xs border border-[#E7ECF1] bg-white text-[#263548]'
+                          }`}
+                        >
+                          <div className="space-y-1.5 text-left">
+                            {message.forwardedFrom && (
+                              <div className="rounded-lg border-l-2 border-slate-900/45 bg-black/10 px-2.5 py-1.5 text-xs">
+                                <p className="flex items-center gap-1 text-[10px] font-bold text-slate-900/80">
+                                  <Forward size={11} aria-hidden="true" />
+                                  <span>{t('Encaminhada de')} {message.forwardedFrom.authorName}</span>
+                                </p>
+                                {message.forwardedFrom.body && (
+                                  <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-[11px] font-normal text-slate-900/85">
+                                    {message.forwardedFrom.body}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                            {message.imageUrls && message.imageUrls.length > 0 ? (
+                              <div className={`grid gap-1.5 pb-1 ${message.imageUrls.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                                {message.imageUrls.map((imgUrl, idx) => (
+                                  <button
+                                    key={`${message.id}-img-${idx}`}
+                                    type="button"
+                                    onClick={() => setEnlargedImageUrl(imgUrl)}
+                                    title={t('Ampliar imagem')}
+                                    className="group relative overflow-hidden rounded-xl border border-black/10 bg-black/5 text-left transition hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+                                  >
+                                    <img
+                                      src={imgUrl}
+                                      alt={`${t('Imagem')} ${idx + 1}`}
+                                      className="max-h-56 w-full object-cover"
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            ) : message.imageCount && message.imageCount > 0 ? (
+                              <div className="inline-flex items-center gap-1.5 rounded-lg bg-black/10 px-2 py-1 text-[11px] font-semibold">
+                                <ImageIcon size={13} />
+                                <span>
+                                  {message.imageCount === 1
+                                    ? t('1 imagem enviada nesta mensagem')
+                                    : `${message.imageCount} ${t('imagens enviadas nesta mensagem')}`}
+                                </span>
+                              </div>
+                            ) : null}
+                            {message.text.trim().length > 0 && renderMessageText(message.text)}
+                            {message.audioUrl && (
+                              <audio controls preload="metadata" src={message.audioUrl} className="mt-2 max-w-full" />
+                            )}
+                            {streamingMessageId === message.id && (
+                              <span
+                                className="inline-block h-3.5 w-1.5 ml-0.5 rounded-[1px] bg-amber-500 animate-pulse align-middle"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        {message.mode === 'gemini' && (
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 border border-amber-200">
+                            ⚡ {t('Assistente Flash')}
+                          </span>
                         )}
-                        {streamingMessageId === message.id && (
-                          <span
-                            className="inline-block h-3.5 w-1.5 ml-0.5 rounded-[1px] bg-amber-500 animate-pulse align-middle"
-                            aria-hidden="true"
-                          />
+
+                        {message.actions && message.actions.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {message.actions.map((action, idx) => (
+                              <button
+                                key={`${message.id}-${idx}`}
+                                type="button"
+                                onClick={() => handleActionClick(action.target, action.label)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE3EB] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-amber-400 hover:bg-amber-50 hover:text-slate-950"
+                              >
+                                <span>{action.label}</span>
+                                <ArrowRight className="h-3.5 w-3.5 text-amber-600" />
+                              </button>
+                            ))}
+                          </div>
                         )}
+
+                        <time
+                          className={`block text-[10px] text-slate-400 ${
+                            message.sender === 'user' ? 'text-right' : 'text-left'
+                          }`}
+                        >
+                          {message.timestamp}
+                        </time>
                       </div>
-                    </div>
-
-                    {message.mode === 'gemini' && (
-                      <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 border border-amber-200">
-                        ⚡ {t('Assistente Flash')}
-                      </span>
-                    )}
-
-                    {message.actions && message.actions.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {message.actions.map((action, idx) => (
-                          <button
-                            key={`${message.id}-${idx}`}
-                            type="button"
-                            onClick={() => handleActionClick(action.target, action.label)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE3EB] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-amber-400 hover:bg-amber-50 hover:text-slate-950"
-                          >
-                            <span>{action.label}</span>
-                            <ArrowRight className="h-3.5 w-3.5 text-amber-600" />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    <time
-                      className={`block text-[10px] text-slate-400 ${
-                        message.sender === 'user' ? 'text-right' : 'text-left'
-                      }`}
-                    >
-                      {message.timestamp}
-                    </time>
-                  </div>
-                </article>
+                    </article>
+                  ))}
+                </div>
               ))}
 
               {/* Sugestões de Início de Conversa */}
@@ -723,7 +1061,7 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
             </div>
           </div>
 
-          {/* Compositor de Mensagens do Assistente - Padronizado com MessageComposer da Central */}
+          {/* Compositor de Mensagens do Assistente */}
           <form
             data-chat-composer
             onSubmit={(e) => {
@@ -732,6 +1070,126 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
             }}
             className="relative z-10 flex shrink-0 flex-col gap-2 border-t border-[#DCE3EB] bg-[#F1F4F7] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-4"
           >
+            {imageAttachError && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+                <span>{imageAttachError}</span>
+                <button
+                  type="button"
+                  onClick={() => setImageAttachError('')}
+                  aria-label={t('Fechar')}
+                  className="rounded p-0.5 hover:bg-rose-100"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            {forwardedMessage && (() => {
+              const rawBody = forwardedMessage.body.trim();
+              const isPlaceholder = Boolean(
+                forwardedMessage.hasImage && (rawBody === 'Imagem anexada' || rawBody === 'Print anexado'),
+              );
+              const previewText = forwardedMessage.hasAudio
+                ? t('Mensagem de áudio')
+                : isPlaceholder
+                  ? t('Imagem encaminhada')
+                  : rawBody || (forwardedMessage.hasImage ? t('Imagem encaminhada') : '');
+              return (
+                <div
+                  data-assistant-forward-banner
+                  className="flex items-start gap-2.5 rounded-xl border border-[#DCE3EB] border-l-4 border-l-[#FFAA00] bg-white px-3 py-2 shadow-xs"
+                >
+                  <Forward size={15} className="mt-0.5 shrink-0 text-[#B96A00]" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold text-[#916B19]">
+                        {t('Encaminhada de')} {forwardedMessage.authorName}
+                      </span>
+                      {forwardedMessage.imageLoading && (
+                        <span className="text-[10px] font-medium text-slate-500">
+                          {t('Carregando imagem encaminhada…')}
+                        </span>
+                      )}
+                      {forwardedMessage.imageError && (
+                        <span className="text-[10px] font-medium text-rose-600">
+                          {t('Não foi possível anexar a imagem encaminhada.')}
+                        </span>
+                      )}
+                    </div>
+                    {previewText && (
+                      <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-xs text-slate-600">
+                        {previewText}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={dismissForwardedMessage}
+                    aria-label={t('Cancelar encaminhamento')}
+                    title={t('Cancelar encaminhamento')}
+                    className="rounded-lg p-1 text-slate-400 transition hover:bg-[#F1F4F7] hover:text-slate-700"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              );
+            })()}
+
+            {pendingImages.length > 0 && (
+              <div
+                data-assistant-image-strip
+                className="flex items-center gap-2 overflow-x-auto pb-1"
+              >
+                {pendingImages.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="group relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[#DCE3EB] bg-white shadow-xs"
+                  >
+                    <img
+                      src={item.previewUrl}
+                      alt={`${t('Imagem')} ${idx + 1}`}
+                      className="h-full w-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setEditingImagesOpen(true)}
+                      disabled={loading}
+                      title={t('Pré-visualizar e editar imagem antes de enviar')}
+                      aria-label={t('Pré-visualizar e editar imagem antes de enviar')}
+                      className="absolute bottom-1 left-1 flex h-5 w-5 items-center justify-center rounded-md bg-slate-900/75 text-white transition hover:bg-slate-900"
+                    >
+                      <PenLine size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removePendingImage(item.id)}
+                      disabled={loading}
+                      title={t('Remover imagem')}
+                      aria-label={t('Remover imagem')}
+                      className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/80 text-white transition hover:bg-rose-600"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+                {pendingImages.length < MAX_ASSISTANT_IMAGES && (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={loading}
+                    title={t('Adicionar mais imagens')}
+                    aria-label={t('Adicionar mais imagens')}
+                    className="flex h-16 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-[#B8C4D4] text-slate-500 transition hover:border-amber-500 hover:text-amber-700"
+                  >
+                    <Plus size={16} />
+                    <span className="text-[10px] font-semibold">
+                      {pendingImages.length}/{MAX_ASSISTANT_IMAGES}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {speechSupported && isListening && (
               <div className="text-center text-xs font-medium text-amber-700 animate-pulse">
                 {t('Ouvindo... Fale agora sua pergunta operacional')}
@@ -740,17 +1198,57 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
 
             <div
               data-chat-composer-pill
-              className="flex min-h-12 w-full items-center gap-1.5 rounded-full border border-[#D0D5DC] bg-white px-2 shadow-sm transition-colors focus-within:border-[#B8891F] focus-within:ring-2 focus-within:ring-amber-400/20"
+              className="flex min-h-12 w-full items-end gap-1 rounded-[24px] border border-[#D0D5DC] bg-white px-2 py-1 shadow-sm transition-colors focus-within:border-[#B8891F] focus-within:ring-2 focus-within:ring-amber-400/20"
             >
               <EmojiPicker
                 buttonClassName="!border-transparent !bg-transparent hover:!border-transparent hover:!bg-[#F1F4F7]"
                 onSelect={(emoji) => setInputValue((val) => `${val}${emoji}`.slice(0, 4000))}
               />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                  const picked = Array.from(event.target.files || []);
+                  event.target.value = '';
+                  if (picked.length) void appendImageFiles(picked);
+                }}
+              />
+              <button
+                type="button"
+                disabled={loading || pendingImages.length >= MAX_ASSISTANT_IMAGES}
+                onClick={() => fileInputRef.current?.click()}
+                title={t('Anexar imagem para leitura (ou Ctrl+V)')}
+                aria-label={t('Anexar imagem para leitura')}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-[#F1F4F7] hover:text-[#263548] disabled:opacity-40"
+              >
+                <ImagePlus size={18} />
+              </button>
+              {speechSupported && (
+                <button
+                  type="button"
+                  onClick={toggleListening}
+                  disabled={loading}
+                  aria-pressed={isListening}
+                  title={t(isListening ? 'Parar ditado' : 'Ditar texto por voz')}
+                  aria-label={t(isListening ? 'Parar ditado' : 'Ditar texto por voz')}
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
+                    isListening
+                      ? 'bg-rose-100 text-rose-700 animate-pulse'
+                      : 'text-slate-500 hover:bg-[#F1F4F7] hover:text-[#263548]'
+                  }`}
+                >
+                  <AudioLines size={17} />
+                </button>
+              )}
               <textarea
                 ref={inputRef}
                 aria-label={t('Digite uma mensagem')}
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
+                onPaste={handleComposerPaste}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
@@ -760,29 +1258,19 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
                 maxLength={4000}
                 rows={1}
                 disabled={loading}
-                placeholder={t('Digite uma mensagem')}
-                className="max-h-28 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-2.5 text-sm leading-5 text-[#263548] outline-none placeholder:text-slate-500 focus:ring-0 disabled:opacity-50"
+                placeholder={
+                  forwardedMessage
+                    ? t('Pergunte sobre a mensagem encaminhada…')
+                    : pendingImages.length > 0
+                      ? t('Pergunte sobre a imagem anexada…')
+                      : t('Digite uma mensagem')
+                }
+                className="min-h-10 max-h-[168px] min-w-0 flex-1 resize-none border-0 bg-transparent px-1 py-2.5 text-sm leading-5 text-[#263548] outline-none placeholder:text-slate-500 focus:ring-0 disabled:opacity-50"
               />
-              {speechSupported && !inputValue.trim() && (
-                <button
-                  type="button"
-                  onClick={toggleListening}
-                  disabled={loading}
-                  title={t(isListening ? 'Parar ditado' : 'Ditar pergunta')}
-                  aria-label={t(isListening ? 'Parar ditado' : 'Ditar pergunta')}
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-                    isListening
-                      ? 'bg-rose-100 text-rose-700 animate-pulse'
-                      : 'text-slate-500 hover:bg-[#F1F4F7]'
-                  }`}
-                >
-                  {isListening ? <MicOff size={17} /> : <Mic size={17} />}
-                </button>
-              )}
-              {inputValue.trim() ? (
+              {inputValue.trim() || pendingImages.length > 0 || forwardedMessage ? (
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || Boolean(forwardedMessage?.imageLoading)}
                   title={loading ? t('Enviando mensagem…') : t('Enviar mensagem')}
                   aria-label={loading ? t('Enviando mensagem') : t('Enviar mensagem')}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFAA00] text-[#151C25] transition-colors hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-50"
@@ -802,6 +1290,43 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
             </div>
           </form>
         </div>
+
+        <PreSendImageModal
+          contained
+          open={editingImagesOpen && pendingImages.length > 0}
+          files={pendingImages.map((item) => item.file)}
+          initialCaption={inputValue}
+          recipientLabel="Assistente Flash"
+          onClose={() => setEditingImagesOpen(false)}
+          onSend={handleSendPreparedEditorImages}
+        />
+
+        {enlargedImageUrl && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('Visualizador de imagens')}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setEnlargedImageUrl(null);
+            }}
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/85 p-4"
+          >
+            <button
+              type="button"
+              onClick={() => setEnlargedImageUrl(null)}
+              title={t('Fechar')}
+              aria-label={t('Fechar')}
+              className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
+            >
+              <X size={20} />
+            </button>
+            <img
+              src={enlargedImageUrl}
+              alt={t('Imagem')}
+              className="max-h-[88vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+            />
+          </div>
+        )}
 
         {/* Painel Lateral: Histórico ou Configurações */}
         <AnimatePresence>
@@ -954,7 +1479,9 @@ export const AssistantDirectChat: React.FC<AssistantDirectChatProps> = ({
                     </div>
 
                     <p className="rounded-xl border border-[#E7ECF1] bg-[#F8FAFC] p-3 text-[11px] leading-relaxed text-slate-500">
-                      {t('As configurações e histórico do Assistente Flash são salvos no seu usuário neste navegador.')}
+                      {api.isLocalPreviewSession()
+                        ? t('As configurações e histórico do Assistente Flash são salvos no seu usuário neste navegador.')
+                        : t('Seu histórico do Assistente Flash fica sincronizado na sua conta por até 90 dias.')}
                     </p>
                   </div>
                 )}

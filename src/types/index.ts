@@ -44,7 +44,12 @@ export type AuditAction =
   | 'TEST_INTEGRATION'
   | 'PASSWORD_RESET'
   | 'IMPORT'
-  | 'SYNC';
+  | 'SYNC'
+  | 'STORAGE_WARNING_80'
+  | 'STORAGE_DEGRADED_85'
+  | 'MEDIA_RETENTION_SWEEP'
+  | 'ADMIN_RETENTION_SWEEP'
+  | 'MIGRATE_LEGACY_MEDIA_BLOBS';
 
 export type AuditEntity =
   | 'PRODUCTION_ORDER'
@@ -60,6 +65,8 @@ export type AuditEntity =
   | 'COMMUNICATION'
   | 'FEEDBACK_SUBMISSION'
   | 'EMPLOYEE'
+  | 'STORAGE_CAPACITY'
+  | 'MEDIA_RETENTION'
   | 'SYSTEM';
 
 export interface AuditLogEntry {

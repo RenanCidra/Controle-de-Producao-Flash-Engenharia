@@ -16,6 +16,15 @@ import {
   users,
 } from '../../db/schema.ts';
 import {
+  HOT_BUCKET,
+  buildOccurrenceMediaPath,
+  copyPrivateFile,
+  deletePrivateFile,
+  extractBucketName,
+  savePrivateFile,
+  toPrivateStorageUrl,
+} from '../../lib/private-storage.ts';
+import {
   computeSlaDueAt,
   isClosedOccurrenceStatus,
   normalizeOccurrenceStatus,
@@ -375,10 +384,10 @@ export class OccurrencesRepository {
       assignee,
       events,
       messages,
-      attachments: attachments.map(({ storagePath, originalImagePath, ...rest }) => ({
+      attachments: attachments.map(({ storagePath, storageUrl: _su, originalImagePath, originalImageUrl: _oiu, ...rest }) => ({
         ...rest,
-        hasFile: Boolean(storagePath),
-        hasOriginalImage: Boolean(originalImagePath),
+        hasFile: Boolean(storagePath) && rest.retentionStatus !== 'DELETED',
+        hasOriginalImage: Boolean(originalImagePath) && rest.retentionStatus !== 'DELETED',
       })),
     };
   }
@@ -396,10 +405,10 @@ export class OccurrencesRepository {
     ]);
     return {
       messages,
-      attachments: attachments.map(({ storagePath, originalImagePath, ...rest }) => ({
+      attachments: attachments.map(({ storagePath, storageUrl: _su, originalImagePath, originalImageUrl: _oiu, ...rest }) => ({
         ...rest,
-        hasFile: Boolean(storagePath),
-        hasOriginalImage: Boolean(originalImagePath),
+        hasFile: Boolean(storagePath) && rest.retentionStatus !== 'DELETED',
+        hasOriginalImage: Boolean(originalImagePath) && rest.retentionStatus !== 'DELETED',
       })),
     };
   }
@@ -867,36 +876,179 @@ export class OccurrencesRepository {
   static async attachImage(input: {
     occurrenceId: number;
     actor: { id: number; uid: string; name: string };
-    storagePath: string;
+    buffer: Buffer;
     mimeType: string;
-    sizeBytes: number;
+    extension: string;
     drawingData?: Record<string, unknown> | null;
     recordEvent?: boolean;
     caption?: string | null;
   }) {
-    return db.transaction(async (tx) => {
-      const [current] = await tx.select().from(productionOccurrences)
-        .where(eq(productionOccurrences.id, input.occurrenceId)).limit(1);
-      if (!current) return null;
-      if (isClosedOccurrenceStatus(current.status)) {
-        throw new OccurrenceValidationError('A ocorrência está encerrada. Reabra antes de anexar imagens.');
+    let savedStoredPath: string | null = null;
+    try {
+      return await db.transaction(async (tx) => {
+        const [current] = await tx.select().from(productionOccurrences)
+          .where(eq(productionOccurrences.id, input.occurrenceId)).limit(1);
+        if (!current) return null;
+        if (isClosedOccurrenceStatus(current.status)) {
+          throw new OccurrenceValidationError('A ocorrência está encerrada. Reabra antes de anexar imagens.');
+        }
+
+        const hasStrokes = Array.isArray((input.drawingData as { strokes?: unknown[] } | null)?.strokes)
+          && ((input.drawingData as { strokes: unknown[] }).strokes.length > 0);
+        const [inserted] = await tx.insert(occurrenceAttachments).values({
+          occurrenceId: input.occurrenceId,
+          authorId: input.actor.id,
+          authorUid: input.actor.uid,
+          type: hasStrokes ? 'DRAWING' : 'IMAGE',
+          mimeType: input.mimeType,
+          sizeBytes: input.buffer.length,
+          retentionStatus: 'HOT',
+          drawingData: input.drawingData ?? null,
+        }).returning();
+
+        const objectPath = buildOccurrenceMediaPath(input.occurrenceId, inserted.id, input.extension);
+        const storedPath = await savePrivateFile(objectPath, input.buffer, input.mimeType, 'hot');
+        savedStoredPath = storedPath;
+        const storageUrl = toPrivateStorageUrl(storedPath);
+        const storageBucket = extractBucketName(storedPath) || HOT_BUCKET;
+
+        const [attachment] = await tx.update(occurrenceAttachments).set({
+          storagePath: storedPath,
+          storageUrl,
+          originalImagePath: storedPath,
+          originalImageUrl: storageUrl,
+          storageBucket,
+        }).where(eq(occurrenceAttachments.id, inserted.id)).returning();
+
+        if (input.recordEvent !== false) {
+          const now = new Date();
+          const shouldStart = current.status === 'ABERTA' || current.status === 'OPEN';
+          await tx.update(productionOccurrences).set({
+            ...(shouldStart ? { status: 'EM_ATENDIMENTO', firstResponseAt: current.firstResponseAt ?? now } : {}),
+            updatedAt: now,
+          }).where(eq(productionOccurrences.id, input.occurrenceId));
+
+          await tx.insert(productionOccurrenceEvents).values({
+            occurrenceId: input.occurrenceId,
+            eventType: 'NOTE',
+            message: input.caption ? `Imagem anexada: ${input.caption}` : 'Imagem anexada à ocorrência.',
+            authorUid: input.actor.uid,
+            authorName: input.actor.name,
+          });
+        }
+
+        const { storagePath: _sp, storageUrl: _su, originalImagePath: _oip, originalImageUrl: _oiu, ...safeAttachment } = attachment;
+        return {
+          ...safeAttachment,
+          hasFile: true,
+          hasOriginalImage: true,
+        };
+      });
+    } catch (error) {
+      if (savedStoredPath) {
+        await deletePrivateFile(savedStoredPath).catch(() => undefined);
       }
+      throw error;
+    }
+  }
 
-      const hasStrokes = Array.isArray((input.drawingData as { strokes?: unknown[] } | null)?.strokes)
-        && ((input.drawingData as { strokes: unknown[] }).strokes.length > 0);
-      const [attachment] = await tx.insert(occurrenceAttachments).values({
-        occurrenceId: input.occurrenceId,
-        authorId: input.actor.id,
-        authorUid: input.actor.uid,
-        type: hasStrokes ? 'DRAWING' : 'IMAGE',
-        storagePath: input.storagePath,
-        originalImagePath: input.storagePath,
-        mimeType: input.mimeType,
-        sizeBytes: input.sizeBytes,
-        drawingData: input.drawingData ?? null,
-      }).returning();
+  static async attachCopiedImage(input: {
+    occurrenceId: number;
+    actor: { id: number; uid: string; name: string };
+    sourceStoragePath: string;
+    mimeType: string;
+    extension: string;
+    sizeBytes: number;
+    drawingData?: Record<string, unknown> | null;
+  }) {
+    let savedStoredPath: string | null = null;
+    try {
+      return await db.transaction(async (tx) => {
+        const hasStrokes = Array.isArray((input.drawingData as { strokes?: unknown[] } | null)?.strokes)
+          && ((input.drawingData as { strokes: unknown[] }).strokes.length > 0);
+        const [inserted] = await tx.insert(occurrenceAttachments).values({
+          occurrenceId: input.occurrenceId,
+          authorId: input.actor.id,
+          authorUid: input.actor.uid,
+          type: hasStrokes ? 'DRAWING' : 'IMAGE',
+          mimeType: input.mimeType,
+          sizeBytes: input.sizeBytes,
+          retentionStatus: 'HOT',
+          drawingData: input.drawingData ?? null,
+        }).returning();
 
-      if (input.recordEvent !== false) {
+        const objectPath = buildOccurrenceMediaPath(input.occurrenceId, inserted.id, input.extension);
+        const storedPath = await copyPrivateFile(input.sourceStoragePath, objectPath, input.mimeType);
+        savedStoredPath = storedPath;
+        const storageUrl = toPrivateStorageUrl(storedPath);
+        const storageBucket = extractBucketName(storedPath) || HOT_BUCKET;
+
+        const [attachment] = await tx.update(occurrenceAttachments).set({
+          storagePath: storedPath,
+          storageUrl,
+          originalImagePath: storedPath,
+          originalImageUrl: storageUrl,
+          storageBucket,
+        }).where(eq(occurrenceAttachments.id, inserted.id)).returning();
+
+        const { storagePath: _sp, storageUrl: _su, originalImagePath: _oip, originalImageUrl: _oiu, ...safeAttachment } = attachment;
+        return {
+          ...safeAttachment,
+          hasFile: true,
+          hasOriginalImage: true,
+        };
+      });
+    } catch (error) {
+      if (savedStoredPath) {
+        await deletePrivateFile(savedStoredPath).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  static async attachAudio(input: {
+    occurrenceId: number;
+    actor: { id: number; uid: string; name: string };
+    buffer: Buffer;
+    mimeType: string;
+    extension: string;
+    durationMs: number | null;
+    transcriptionText: string | null;
+  }) {
+    let savedStoredPath: string | null = null;
+    try {
+      return await db.transaction(async (tx) => {
+        const [current] = await tx.select().from(productionOccurrences)
+          .where(eq(productionOccurrences.id, input.occurrenceId)).limit(1);
+        if (!current) return null;
+        if (isClosedOccurrenceStatus(current.status)) {
+          throw new OccurrenceValidationError('A ocorrência está encerrada. Reabra antes de anexar áudios.');
+        }
+
+        const [inserted] = await tx.insert(occurrenceAttachments).values({
+          occurrenceId: input.occurrenceId,
+          authorId: input.actor.id,
+          authorUid: input.actor.uid,
+          type: 'AUDIO',
+          mimeType: input.mimeType,
+          sizeBytes: input.buffer.length,
+          durationMs: input.durationMs,
+          transcriptionText: input.transcriptionText,
+          retentionStatus: 'HOT',
+        }).returning();
+
+        const objectPath = buildOccurrenceMediaPath(input.occurrenceId, inserted.id, input.extension);
+        const storedPath = await savePrivateFile(objectPath, input.buffer, input.mimeType, 'hot');
+        savedStoredPath = storedPath;
+        const storageUrl = toPrivateStorageUrl(storedPath);
+        const storageBucket = extractBucketName(storedPath) || HOT_BUCKET;
+
+        const [attachment] = await tx.update(occurrenceAttachments).set({
+          storagePath: storedPath,
+          storageUrl,
+          storageBucket,
+        }).where(eq(occurrenceAttachments.id, inserted.id)).returning();
+
         const now = new Date();
         const shouldStart = current.status === 'ABERTA' || current.status === 'OPEN';
         await tx.update(productionOccurrences).set({
@@ -907,19 +1059,26 @@ export class OccurrencesRepository {
         await tx.insert(productionOccurrenceEvents).values({
           occurrenceId: input.occurrenceId,
           eventType: 'NOTE',
-          message: input.caption ? `Imagem anexada: ${input.caption}` : 'Imagem anexada à ocorrência.',
+          message: input.transcriptionText
+            ? `Áudio anexado e transcrito (${input.transcriptionText.slice(0, 140)}${input.transcriptionText.length > 140 ? '…' : ''}).`
+            : 'Áudio anexado à ocorrência.',
           authorUid: input.actor.uid,
           authorName: input.actor.name,
         });
-      }
 
-      const { storagePath: _sp, originalImagePath: _oip, ...safeAttachment } = attachment;
-      return {
-        ...safeAttachment,
-        hasFile: true,
-        hasOriginalImage: true,
-      };
-    });
+        const { storagePath: _sp, storageUrl: _su, originalImagePath: _oip, originalImageUrl: _oiu, ...safeAttachment } = attachment;
+        return {
+          ...safeAttachment,
+          hasFile: true,
+          hasOriginalImage: false,
+        };
+      });
+    } catch (error) {
+      if (savedStoredPath) {
+        await deletePrivateFile(savedStoredPath).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   static async saveAttachmentDrawing(
@@ -938,7 +1097,7 @@ export class OccurrencesRepository {
       const [att] = await tx.select().from(occurrenceAttachments)
         .where(and(eq(occurrenceAttachments.id, attachmentId), eq(occurrenceAttachments.occurrenceId, occurrenceId)))
         .limit(1);
-      if (!att || (!att.originalImagePath && !att.storagePath)) {
+      if (!att || att.retentionStatus === 'DELETED' || (!att.originalImagePath && !att.storagePath)) {
         return { attachmentNotFound: true as const };
       }
 
@@ -962,13 +1121,13 @@ export class OccurrencesRepository {
         authorName: actor.name,
       });
 
-      const { storagePath: _sp, originalImagePath: _oip, ...safeAttachment } = updated;
+      const { storagePath: _sp, storageUrl: _su, originalImagePath: _oip, originalImageUrl: _oiu, ...safeAttachment } = updated;
       return {
         attachmentNotFound: false as const,
         attachment: {
           ...safeAttachment,
-          hasFile: Boolean(updated.storagePath),
-          hasOriginalImage: Boolean(updated.originalImagePath),
+          hasFile: Boolean(updated.storagePath) && updated.retentionStatus !== 'DELETED',
+          hasOriginalImage: Boolean(updated.originalImagePath) && updated.retentionStatus !== 'DELETED',
         },
       };
     });
@@ -980,6 +1139,7 @@ export class OccurrencesRepository {
       storagePath: occurrenceAttachments.storagePath,
       originalImagePath: occurrenceAttachments.originalImagePath,
       mimeType: occurrenceAttachments.mimeType,
+      retentionStatus: occurrenceAttachments.retentionStatus,
     }).from(occurrenceAttachments)
       .where(and(eq(occurrenceAttachments.id, attachmentId), eq(occurrenceAttachments.occurrenceId, occurrenceId)))
       .limit(1);

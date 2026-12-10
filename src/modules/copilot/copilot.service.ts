@@ -15,9 +15,24 @@ import { evaluateMirrorFreshness, type MirrorFreshnessSnapshot } from '../occurr
 
 export type CopilotPersonality = 'direct' | 'casual' | 'formal';
 
+export class CopilotAiError extends Error {
+  public readonly statusCode: number;
+  constructor(message: string, statusCode = 502) {
+    super(message);
+    this.name = 'CopilotAiError';
+    this.statusCode = statusCode;
+  }
+}
+
+export interface CopilotImageInput {
+  data: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+}
+
 export interface CopilotChatOptions {
   message: string;
   audio?: { data: string; mimeType: string };
+  images?: CopilotImageInput[];
   history?: Array<{ role: 'user' | 'model'; text: string }>;
   language?: 'pt-BR' | 'en-US' | 'es-ES';
   personality?: CopilotPersonality;
@@ -91,7 +106,7 @@ export class CopilotService {
 
   private getAI(): GoogleGenAI | null {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) return null;
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
     if (!this.ai) {
       this.ai = new GoogleGenAI({
         apiKey,
@@ -291,6 +306,8 @@ export class CopilotService {
     const personality = options.personality || 'casual';
 
     const aiClient = this.getAI();
+    const hasImages = Boolean(options.images && options.images.length > 0);
+    const hasMedia = Boolean(options.audio || hasImages);
 
     if (options.audio && !aiClient) {
       const reply = language === 'en-US'
@@ -301,11 +318,20 @@ export class CopilotService {
       return { reply, actions: [], mode: 'data_fallback' };
     }
 
-    if (!options.audio && this.isAuthorshipQuestion(message)) {
+    if (hasImages && !aiClient) {
+      const msg = language === 'en-US'
+        ? 'Image reading is unavailable because the AI service is not configured for this environment.'
+        : language === 'es-ES'
+          ? 'La lectura de imágenes no está disponible porque el servicio de IA no está configurado en este entorno.'
+          : 'A leitura de imagens está indisponível porque o serviço de IA não está configurado neste ambiente.';
+      throw new CopilotAiError(msg, 503);
+    }
+
+    if (!hasMedia && this.isAuthorshipQuestion(message)) {
       return { reply: this.authorshipReply(language, personality), actions: [], mode: 'data_fallback' };
     }
 
-    const opNumber = this.extractOpNumber(message);
+    const opNumber = message ? this.extractOpNumber(message) : null;
     // The operational snapshot and an optional exact OP lookup are independent reads.
     // Start them together so a specific-order question does not wait for the whole snapshot first.
     const [context, specificOp] = await Promise.all([
@@ -314,8 +340,8 @@ export class CopilotService {
     ]);
 
     // Fast-path: Common operational prompts and specific OP lookups return immediately (< 30ms)
-    // with exact, real-time factory data from the operational cache.
-    if (!options.audio && (this.isDirectOperationalQuery(message) || specificOp?.status === 'found')) {
+    // with exact, real-time factory data from the operational cache. Skip when audio or images are attached.
+    if (!hasMedia && (this.isDirectOperationalQuery(message) || specificOp?.status === 'found')) {
       return { ...this.generateDataFallback(message, context, specificOp, language, personality), mode: 'data_fallback' };
     }
 
@@ -336,13 +362,21 @@ export class CopilotService {
 - Estruture a resposta com rigor analítico, clareza metódica e respeito institucional.`,
         }[personality];
 
+        const languageDirective = language === 'en-US'
+          ? 'Respond in natural English (en-US).'
+          : language === 'es-ES'
+            ? 'Responde en español natural (es-ES).'
+            : 'Responda em português brasileiro natural (pt-BR).';
+
         const systemInstruction = `Você é o Assistente Flash, assistente inteligente de chão de fábrica e PCP da Flash Engenharia no sistema NexusPCP.
 
 ${personalityInstruction}
 
 DIRETRIZES DE ATUAÇÃO:
+- Idioma: ${languageDirective}
 - Autoria confirmada: ${appAuthorship.name} foi responsável pela idealização e pelo desenvolvimento deste sistema. Ao perguntarem quem criou, idealizou ou desenvolveu o sistema, responda com esse crédito de forma breve e não invente outros autores.
-- Compreensão aberta: Você é flexível, inteligente e preparado para qualquer tipo de pergunta ou interação. Responda com simpatia, naturalidade e pertinência a qualquer assunto fabril, saudações, conversas ou questionamentos do usuário.
+- Compreensão aberta e multimodal: Você é flexível, inteligente e preparado para responder perguntas de texto, mensagens de voz e leitura de imagens (prints de ERP/Protheus, telas de erro, tabelas de estoque/saldo, fotos de peças, etiquetas, ordens de produção ou anotações).
+- Leitura fiel de imagens: Ao receber imagens, leia atentamente códigos, números de OP/PV, quantidades, armazéns, descrições e mensagens na tela antes de responder. Nunca invente texto ou valores que não estejam visíveis na imagem ou no snapshot operacional.
 - NUNCA repita respostas genéricas de erro, mensagens prontas ou a mesma lista padronizada de comandos a cada turno. Entenda o que o usuário está dizendo e responda especificamente à mensagem dele.
 - Seja ágil e conciso: Formatação limpa, sem enrolação.
 - Atalhos de navegação: Sempre que for útil direcionar o usuário para uma tela ou para uma OP específica, inclua no final da mensagem uma tag de navegação:
@@ -394,26 +428,59 @@ DIRETRIZES DE ATUAÇÃO:
           specificOrder: specificOp,
         };
 
-        const history = (options.history || []).slice(-6).map((turn) => ({
-          role: turn.role,
-          parts: [{ text: turn.text.slice(0, 1000) }],
-        }));
+        const normalizedHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+        for (const turn of (options.history || []).slice(-(hasMedia ? 4 : 6))) {
+          const text = turn.text.slice(0, 1000).trim();
+          if (!text) continue;
+          if (normalizedHistory.length === 0 && turn.role !== 'user') continue;
+          const prev = normalizedHistory[normalizedHistory.length - 1];
+          if (prev && prev.role === turn.role) {
+            prev.parts[0].text = `${prev.parts[0].text}\n${text}`.slice(0, 1200);
+          } else {
+            normalizedHistory.push({ role: turn.role, parts: [{ text }] });
+          }
+        }
+        if (normalizedHistory.length > 0 && normalizedHistory[normalizedHistory.length - 1].role === 'user') {
+          normalizedHistory.pop();
+        }
         const currentTurn = `SNAPSHOT RESUMIDO:\n${JSON.stringify(compactSnapshot)}\n\nPERGUNTA:\n${message}`;
 
         const candidateModels = [
           process.env.GEMINI_MODEL?.trim(),
-          'gemini-3.8-flash',
+          'gemini-4-hydrogen',
           'gemini-3.1-flash-lite',
-          'gemini-flash-latest',
-        ].filter((m): m is string => Boolean(m && !m.includes('gemini-2.5') && !m.includes('gemini-1.5') && !m.includes('gemini-2.0')));
+        ].filter((m, idx, arr): m is string => Boolean(
+          m
+          && arr.indexOf(m) === idx
+          && !m.includes('gemini-2.5')
+          && !m.includes('gemini-1.5')
+          && !m.includes('gemini-2.0'),
+        ));
+
+        const imageParts = (options.images || []).map((img) => ({ inlineData: img }));
+        const visionPromptText = [
+          `SNAPSHOT RESUMIDO:\n${JSON.stringify(compactSnapshot)}`,
+          `INSTRUÇÃO PARA IMAGENS: O usuário anexou ${options.images?.length || 0} imagem(ns). Extraia com precisão informações visíveis (códigos de produto/insumo, números de OP/PV, saldos, armazéns, erros de tela, status ou detalhes físicos) e relacione com o contexto fabril quando aplicável.`,
+          message
+            ? `PERGUNTA DO USUÁRIO:\n${message}`
+            : `PERGUNTA DO USUÁRIO:\nAnalise a(s) imagem(ns) anexada(s), resuma os pontos principais e oriente o que fazer em seguida.`,
+        ].join('\n\n');
+
+        let lastErrorMessage: string | null = null;
+        let lastErrorStatus = 502;
 
         const callGemini = async (): Promise<string | null> => {
-          // Keep the fallback-model chain within one total budget instead of spending
-          // a fresh eight-second timeout on every candidate model.
-          const deadline = Date.now() + 8000;
-          for (const model of candidateModels) {
+          // Give primary model a bounded attempt budget and fall back cleanly to fast lite model on timeout/503.
+          const totalBudgetMs = hasMedia ? 40_000 : 12_000;
+          const deadline = Date.now() + totalBudgetMs;
+          for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx += 1) {
+            const model = candidateModels[modelIdx];
             const remainingMs = deadline - Date.now();
-            if (remainingMs <= 0) break;
+            if (remainingMs <= 500) break;
+            const isLastModel = modelIdx === candidateModels.length - 1;
+            const attemptBudgetMs = hasMedia
+              ? (isLastModel ? remainingMs : Math.min(remainingMs, 12_000))
+              : (isLastModel ? remainingMs : Math.min(remainingMs, 6_000));
             const abortController = new AbortController();
             let timedOut = false;
             let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -423,43 +490,90 @@ DIRETRIZES DE ATUAÇÃO:
                   timedOut = true;
                   abortController.abort();
                   resolve(null);
-                }, remainingMs);
+                }, attemptBudgetMs);
               });
-              const supportsThinking = model.includes('3.8') || model.includes('4-argon');
+              const supportsThinking =
+                model.includes('4-hydrogen')
+                || model.includes('4-argon')
+                || model.includes('4-carbon')
+                || model.includes('3.8');
               const config: any = {
                 systemInstruction,
                 abortSignal: abortController.signal,
                 ...(supportsThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
               };
 
+              const userParts: any[] = hasImages
+                ? [...imageParts, { text: visionPromptText }]
+                : options.audio
+                  ? [
+                      { text: `Responda ao áudio enviado pelo usuário de forma ágil, natural e contextualizada. Contexto operacional: ${JSON.stringify(compactSnapshot)}` },
+                      { inlineData: options.audio },
+                    ]
+                  : [{ text: currentTurn }];
+
               const generatePromise = (async () => {
                 const res = await aiClient.models.generateContent({
                   model,
                   contents: [
-                    ...history,
+                    ...normalizedHistory,
                     {
                       role: 'user',
-                      parts: options.audio
-                        ? [
-                            { text: `Responda ao áudio enviado pelo usuário de forma ágil, natural e contextualizada. Contexto operacional: ${JSON.stringify(compactSnapshot)}` },
-                            { inlineData: options.audio },
-                          ]
-                        : [{ text: currentTurn }],
+                      parts: userParts,
                     },
                   ],
                   config,
                 });
                 return res.text?.trim() || null;
               })();
-              const result = await Promise.race([generatePromise, timeoutPromise]);
+              const result = await Promise.race([
+                generatePromise.catch((err) => {
+                  if (!timedOut) throw err;
+                  return null;
+                }),
+                timeoutPromise,
+              ]);
               if (result) return result;
-              if (timedOut) break;
+              if (timedOut) {
+                lastErrorStatus = 504;
+                lastErrorMessage = language === 'en-US'
+                  ? 'Image analysis timed out. Try a lighter image or try again in a moment.'
+                  : language === 'es-ES'
+                    ? 'El análisis de la imagen excedió el tiempo límite. Intenta nuevamente.'
+                    : 'A análise da imagem demorou além do esperado. Tente novamente em instantes.';
+                console.warn(`[Assistente Flash] Modelo '${model}' excedeu ${attemptBudgetMs}ms${isLastModel ? '.' : '; alternando para contingência.'}`);
+                if (isLastModel) break;
+                continue;
+              }
             } catch (err: any) {
-              const is503 = /503|UNAVAILABLE|high demand|overloaded/i.test(String(err?.message || err || ''));
-              if (is503) {
+              const rawMsg = String(err?.message || err || '');
+              const is503 = /503|UNAVAILABLE|high demand|overloaded/i.test(rawMsg);
+              const is429 = /429|RESOURCE_EXHAUSTED|quota/i.test(rawMsg);
+              const isAuth = /401|403|PERMISSION_DENIED|API_KEY_INVALID/i.test(rawMsg);
+              if (is429) {
+                lastErrorStatus = 429;
+                lastErrorMessage = language === 'en-US'
+                  ? 'AI quota temporarily reached. Please try again in a moment.'
+                  : language === 'es-ES'
+                    ? 'Cuota de IA alcanzada temporalmente. Inténtalo de nuevo en un momento.'
+                    : 'Limite temporário de requisições da IA atingido. Tente novamente em instantes.';
+              } else if (isAuth) {
+                lastErrorStatus = 503;
+                lastErrorMessage = language === 'en-US'
+                  ? 'AI service credentials are invalid or unauthorized for this environment.'
+                  : language === 'es-ES'
+                    ? 'Las credenciales de IA no son válidas para este entorno.'
+                    : 'O serviço de IA não está autorizado com a chave configurada neste ambiente.';
+              } else if (is503) {
+                lastErrorStatus = 503;
+                lastErrorMessage = language === 'en-US'
+                  ? 'AI service is temporarily busy. Please try again in a moment.'
+                  : language === 'es-ES'
+                    ? 'El servicio de IA está temporalmente ocupado. Inténtalo de nuevo.'
+                    : 'O serviço de IA está com alta demanda no momento. Tente novamente em instantes.';
                 console.info(`[Assistente Flash] Modelo '${model}' com alta demanda temporária (503). Alternando automaticamente para contingência...`);
               } else {
-                console.warn(`Tentativa Gemini com modelo '${model}' falhou:`, err?.message || err);
+                console.warn(`Tentativa Gemini com modelo '${model}' falhou:`, rawMsg);
               }
             } finally {
               if (timeoutId) clearTimeout(timeoutId);
@@ -472,8 +586,27 @@ DIRETRIZES DE ATUAÇÃO:
         if (rawText) {
           return { ...this.parseActions(rawText, undefined, language), mode: 'gemini' };
         }
+        if (hasImages) {
+          const fallbackMsg = lastErrorMessage || (
+            language === 'en-US'
+              ? 'Could not analyze the attached image(s) right now. Please try again.'
+              : language === 'es-ES'
+                ? 'No se pudieron analizar las imágenes adjuntas en este momento. Inténtalo de nuevo.'
+                : 'Não foi possível analisar a(s) imagem(ns) anexada(s) no momento. Tente novamente.'
+          );
+          throw new CopilotAiError(fallbackMsg, lastErrorStatus);
+        }
       } catch (error) {
+        if (error instanceof CopilotAiError) throw error;
         console.error('Falha na resposta Gemini do Assistente Flash; usando resposta baseada em dados:', error);
+        if (hasImages) {
+          const fallbackMsg = language === 'en-US'
+            ? 'Failed to analyze the attached image(s).'
+            : language === 'es-ES'
+              ? 'Error al analizar las imágenes adjuntas.'
+              : 'Falha ao processar a leitura da(s) imagem(ns) no Assistente Flash.';
+          throw new CopilotAiError(fallbackMsg, 502);
+        }
       }
     }
 
@@ -556,17 +689,26 @@ ${personalityInstruction}
 
         const candidateModels = [
           process.env.GEMINI_MODEL?.trim(),
-          'gemini-3.8-flash',
+          'gemini-4-hydrogen',
           'gemini-3.1-flash-lite',
-          'gemini-flash-latest',
-        ].filter((m): m is string => Boolean(m && !m.includes('gemini-2.5') && !m.includes('gemini-1.5') && !m.includes('gemini-2.0')));
+        ].filter((m, idx, arr): m is string => Boolean(
+          m
+          && arr.indexOf(m) === idx
+          && !m.includes('gemini-2.5')
+          && !m.includes('gemini-1.5')
+          && !m.includes('gemini-2.0'),
+        ));
 
         let streamedAny = false;
 
         for (const model of candidateModels) {
           let modelAccumulatedText = '';
           try {
-            const supportsThinking = model.includes('3.8') || model.includes('4-argon');
+            const supportsThinking =
+              model.includes('4-hydrogen')
+              || model.includes('4-argon')
+              || model.includes('4-carbon')
+              || model.includes('3.8');
             const config: any = {
               systemInstruction,
               ...(supportsThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),

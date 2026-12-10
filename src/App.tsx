@@ -259,9 +259,7 @@ export default function App() {
         if (target?.closest('[data-user-account-menu], [data-user-account-menu-popover], [role="dialog"]')) return;
         if (mobileSidebarOpen) {
           setMobileSidebarOpen(false);
-          return;
         }
-        setActiveTab('home');
       }
     };
     window.addEventListener('keydown', handleKeyDown);

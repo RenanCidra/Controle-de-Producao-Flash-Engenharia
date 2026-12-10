@@ -2,7 +2,8 @@ import express, { Router } from 'express';
 import { OccurrencesController } from './occurrences.controller.ts';
 import { requireAnyPermission, requirePermission } from '../../middleware/access-control.ts';
 import { allowBodyFields } from '../../middleware/request-protection.ts';
-import { MAX_IMAGE_BYTES } from '../../lib/private-storage.ts';
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES } from '../../lib/private-storage.ts';
+import { requireMediaUploadCapacity } from '../storage/storage-monitor.service.ts';
 
 const router = Router();
 const IMAGE_RAW_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
@@ -47,6 +48,7 @@ router.get('/op/:numeroOp', requirePermission('occurrences:read'), OccurrencesCo
 router.get('/:id', requirePermission('occurrences:read'), OccurrencesController.detail);
 router.get('/:id/messages', requirePermission('occurrences:read'), OccurrencesController.listMessages);
 router.get('/:id/attachments/:attachmentId/file', requirePermission('occurrences:read'), OccurrencesController.streamAttachmentFile);
+router.get('/:id/attachments/:attachmentId/signed-url', requirePermission('occurrences:read'), OccurrencesController.getAttachmentSignedUrl);
 
 router.post('/', requirePermission('occurrences:create'), allowBodyFields(...OCCURRENCE_CREATE_FIELDS), OccurrencesController.create);
 router.post(
@@ -60,8 +62,16 @@ router.post('/:id/events', requirePermission('occurrences:comment'), allowBodyFi
 router.post(
   '/:id/image',
   requirePermission('occurrences:comment'),
+  requireMediaUploadCapacity,
   express.raw({ type: IMAGE_RAW_TYPES, limit: MAX_IMAGE_BYTES }),
   OccurrencesController.uploadImage,
+);
+router.post(
+  '/:id/audio',
+  requirePermission('occurrences:comment'),
+  requireMediaUploadCapacity,
+  express.raw({ type: 'audio/*', limit: MAX_AUDIO_BYTES }),
+  OccurrencesController.uploadAudio,
 );
 
 router.put(

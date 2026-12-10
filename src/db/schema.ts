@@ -1,5 +1,5 @@
 import { relations, sql } from "drizzle-orm";
-import { boolean, check, index, integer, jsonb, numeric, pgTable, serial, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, index, integer, jsonb, numeric, pgTable, serial, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
 
 // Organizations own accounts, employee records, and operational data.
 export const organizations = pgTable("organizations", {
@@ -445,16 +445,23 @@ export const occurrenceAttachments = pgTable("occurrence_attachments", {
   authorUid: text("author_uid").notNull(),
   type: text("type").notNull(),
   storagePath: text("storage_path"),
+  storageUrl: text("storage_url"),
   mimeType: text("mime_type"),
   sizeBytes: integer("size_bytes"),
   durationMs: integer("duration_ms"),
   originalImagePath: text("original_image_path"),
+  originalImageUrl: text("original_image_url"),
+  transcriptionText: text("transcription_text"),
+  storageBucket: text("storage_bucket"),
+  retentionStatus: text("retention_status").notNull().default("HOT"),
   drawingData: jsonb("drawing_data").$type<Record<string, unknown> | null>(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
   index("occurrence_attachments_occurrence_idx").on(table.occurrenceId, table.createdAt),
   index("occurrence_attachments_message_idx").on(table.messageId),
+  index("occurrence_attachments_retention_idx").on(table.retentionStatus, table.type, table.createdAt),
   check("occurrence_attachments_type_check", sql`${table.type} IN ('DRAWING', 'IMAGE', 'AUDIO', 'FILE')`),
+  check("occurrence_attachments_retention_status_check", sql`${table.retentionStatus} IN ('HOT', 'COLD', 'DELETED')`),
 ]);
 
 // Generic in-app notifications (never expose sensitive OP/PV/balance/component data in push payloads).
@@ -533,6 +540,8 @@ export const communicationMessages = pgTable("communication_messages", {
   audioStoragePath: text("audio_storage_path"),
   audioMimeType: text("audio_mime_type"),
   audioDurationMs: integer("audio_duration_ms"),
+  transcriptionText: text("transcription_text"),
+  retentionStatus: text("retention_status").notNull().default("HOT"),
   attachmentType: text("attachment_type"),
   imageStoragePath: text("image_storage_path"),
   imageMimeType: text("image_mime_type"),
@@ -573,6 +582,8 @@ export const communicationDirectMessages = pgTable("communication_direct_message
   audioStoragePath: text("audio_storage_path"),
   audioMimeType: text("audio_mime_type"),
   audioDurationMs: integer("audio_duration_ms"),
+  transcriptionText: text("transcription_text"),
+  retentionStatus: text("retention_status").notNull().default("HOT"),
   attachmentType: text("attachment_type"),
   imageStoragePath: text("image_storage_path"),
   imageMimeType: text("image_mime_type"),
@@ -600,7 +611,7 @@ export const communicationMessageReactions = pgTable("communication_message_reac
   index("communication_message_reactions_direct_idx").on(table.directMessageId),
 ]);
 
-// Private media objects (chat/occurrence images and voice notes) persisted when no external GCS bucket is active.
+// Legacy private media table retained read/delete-only for safe incremental migration out of Postgres.
 export const privateMediaObjects = pgTable("private_media_objects", {
   id: serial("id").primaryKey(),
   objectPath: text("object_path").notNull(),
@@ -610,6 +621,62 @@ export const privateMediaObjects = pgTable("private_media_objects", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
   uniqueIndex("private_media_objects_path_uidx").on(table.objectPath),
+]);
+
+// Immutable lifecycle audit log for media transitions across HOT -> COLD -> DELETED.
+export const mediaRetentionLog = pgTable("media_retention_log", {
+  id: serial("id").primaryKey(),
+  attachmentId: integer("attachment_id").references(() => occurrenceAttachments.id, { onDelete: "set null" }),
+  sourceTable: text("source_table").notNull().default("occurrence_attachments"),
+  sourceRecordId: integer("source_record_id"),
+  status: text("status").notNull(),
+  movedAt: timestamp("moved_at", { withTimezone: true }).defaultNow().notNull(),
+  reason: text("reason").notNull(),
+  bucketName: text("bucket_name"),
+}, (table) => [
+  index("media_retention_log_attachment_idx").on(table.attachmentId, table.movedAt),
+  index("media_retention_log_status_idx").on(table.status, table.movedAt),
+  check("media_retention_log_status_check", sql`${table.status} IN ('HOT', 'COLD', 'DELETED')`),
+]);
+
+// Daily PostgreSQL disk size snapshots to compute 7-day growth and remaining disk days.
+export const storageUsageSnapshots = pgTable("storage_usage_snapshots", {
+  id: serial("id").primaryKey(),
+  snapshotDate: text("snapshot_date").notNull().unique(),
+  databaseBytes: bigint("database_bytes", { mode: "number" }).notNull(),
+  recordedAt: timestamp("recorded_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+// Persistent Assistant Flash conversations per user (text & safe metadata only, 90-day retention).
+export const copilotConversations = pgTable("copilot_conversations", {
+  id: text("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  title: text("title").notNull().default("Nova conversa"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("copilot_conversations_user_updated_idx").on(table.userId, table.updatedAt),
+  index("copilot_conversations_updated_at_idx").on(table.updatedAt),
+]);
+
+export const copilotMessages = pgTable("copilot_messages", {
+  id: serial("id").primaryKey(),
+  clientMessageId: text("client_message_id").notNull(),
+  conversationId: text("conversation_id").notNull().references(() => copilotConversations.id, { onDelete: "cascade" }),
+  sender: text("sender").notNull(),
+  text: text("text").notNull(),
+  mode: text("mode"),
+  actions: jsonb("actions").$type<Array<{ type: string; target: string; label: string }> | null>(),
+  forwardedFrom: jsonb("forwarded_from").$type<{ authorName: string; body?: string; hasAudio?: boolean } | null>(),
+  imageCount: integer("image_count"),
+  isError: boolean("is_error").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("copilot_messages_conv_client_msg_uidx").on(table.conversationId, table.clientMessageId),
+  index("copilot_messages_conv_created_idx").on(table.conversationId, table.createdAt, table.id),
+  index("copilot_messages_created_at_idx").on(table.createdAt),
+  check("copilot_messages_sender_check", sql`${table.sender} IN ('user', 'assistant')`),
+  check("copilot_messages_mode_check", sql`${table.mode} IS NULL OR ${table.mode} IN ('gemini', 'data_fallback')`),
 ]);
 
 // Relations

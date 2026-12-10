@@ -92,7 +92,10 @@ export function validateRequestBody(req: Request, res: Response, next: NextFunct
   if (body === undefined || body === null) return next();
   if (typeof body !== 'object') return res.status(400).json({ error: 'Corpo da solicitação inválido.' });
 
-  const stack: Array<{ value: unknown; depth: number }> = [{ value: body, depth: 0 }];
+  const requestPath = (req.originalUrl || `${req.baseUrl || ''}${req.path || ''}`).split('?', 1)[0];
+  const isCopilotVision = requestPath === '/copilot/vision' || requestPath === '/api/copilot/vision';
+
+  const stack: Array<{ value: unknown; depth: number; path: string }> = [{ value: body, depth: 0, path: '' }];
   let nodes = 0;
   while (stack.length) {
     const current = stack.pop()!;
@@ -100,12 +103,14 @@ export function validateRequestBody(req: Request, res: Response, next: NextFunct
     if (nodes > 50_000 || current.depth > 12) {
       return res.status(400).json({ error: 'A solicitação excede os limites de estrutura permitidos.' });
     }
-    if (typeof current.value === 'string' && current.value.length > 10_000) {
+    const maxStringLength = isCopilotVision && current.path === 'images[].dataBase64' ? 7_500_000 : 10_000;
+    if (typeof current.value === 'string' && current.value.length > maxStringLength) {
       return res.status(400).json({ error: 'Um campo de texto excede o limite permitido.' });
     }
     if (Array.isArray(current.value)) {
       if (current.value.length > 20_000) return res.status(400).json({ error: 'A lista contém registros demais.' });
-      for (const value of current.value) stack.push({ value, depth: current.depth + 1 });
+      const itemPath = current.path ? `${current.path}[]` : '[]';
+      for (const value of current.value) stack.push({ value, depth: current.depth + 1, path: itemPath });
       continue;
     }
     if (current.value && typeof current.value === 'object') {
@@ -113,7 +118,8 @@ export function validateRequestBody(req: Request, res: Response, next: NextFunct
         if (['__proto__', 'prototype', 'constructor'].includes(key)) {
           return res.status(400).json({ error: 'A solicitação contém um campo não permitido.' });
         }
-        stack.push({ value, depth: current.depth + 1 });
+        const nextPath = current.path ? `${current.path}.${key}` : key;
+        stack.push({ value, depth: current.depth + 1, path: nextPath });
       }
     }
   }

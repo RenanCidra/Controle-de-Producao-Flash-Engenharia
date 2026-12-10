@@ -253,9 +253,22 @@ class ApiService {
     }
   }
 
+  public isLocalPreviewSession(): boolean {
+    return !this.token || this.token === 'dev-preview' || this.user?.uid === 'dev-preview-admin';
+  }
+
+  private privateBlobCache = new Map<string, { blob: Blob; size: number }>();
+  private privateBlobCacheBytes = 0;
+  private inFlightBlobRequests = new Map<string, Promise<Blob>>();
+  private static readonly MAX_PRIVATE_BLOB_CACHE_ITEMS = 60;
+  private static readonly MAX_PRIVATE_BLOB_CACHE_BYTES = 25 * 1024 * 1024;
+
   public clearSession() {
     this.token = null;
     this.user = null;
+    this.privateBlobCache.clear();
+    this.privateBlobCacheBytes = 0;
+    this.inFlightBlobRequests.clear();
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(USER_KEY);
@@ -809,6 +822,7 @@ class ApiService {
   public searchCommunicationDirectMessages(conversationId: number, search: string, beforeId?: number) { return this.communicationMessageSearch(`/communications/direct/${conversationId}/messages`, search, beforeId); }
   public clearCommunicationDirectHistory(conversationId: number) { return this.request<{ success: boolean }>(`/communications/direct/${conversationId}/clear`, { method: 'PATCH' }); }
   public markCommunicationDirectRead(conversationId: number) { return this.request<{ success: boolean }>(`/communications/direct/${conversationId}/read`, { method: 'PATCH' }); }
+  public startCommunicationDirectConversation(recipientId: number) { return this.request<{ conversationId: number }>('/communications/direct/start', { method: 'POST', body: JSON.stringify({ recipientId }) }); }
   public startCommunicationDirectMessage(recipientId: number, body: string) { return this.request<{ conversationId: number; message: any }>('/communications/direct/messages', { method: 'POST', body: JSON.stringify({ recipientId, body }) }); }
   public sendCommunicationDirectMessage(conversationId: number, body: string, replyToMessageId?: number | null) { return this.request<any>(`/communications/direct/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ body, replyToMessageId }) }); }
   public deleteCommunicationDirectMessage(conversationId: number, messageId: number) { return this.request<{ success: boolean }>(`/communications/direct/${conversationId}/messages/${messageId}`, { method: 'DELETE' }); }
@@ -849,29 +863,44 @@ class ApiService {
   }
 
   private async uploadCommunicationAudio(path: string, audio: Blob, durationMs: number) {
+    if (audio.size > 5 * 1024 * 1024) {
+      throw new Error('O áudio excede o limite máximo de 5 MB mesmo após compressão.');
+    }
     const response = await fetch(`/api${path}?durationMs=${Math.round(durationMs)}`, {
-      method: 'POST', headers: { Authorization: `Bearer ${this.token || ''}`, 'Content-Type': audio.type.split(';')[0] || 'audio/webm' }, body: audio,
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.token || ''}`, 'Content-Type': audio.type.split(';')[0] || 'audio/webm' },
+      body: audio,
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || 'Não foi possível enviar o áudio.');
+    if (!response.ok) {
+      const error = new Error(data.error || 'Não foi possível enviar o áudio.') as Error & { status?: number; code?: string };
+      error.status = response.status;
+      error.code = data.code;
+      throw error;
+    }
     return data;
   }
 
   private async uploadPrivateImage(path: string, file: Blob, caption?: string) {
     if (file.size > 5 * 1024 * 1024) {
-      throw new Error('A imagem excede o limite máximo de 5 MB.');
+      throw new Error('A imagem excede o limite máximo de 5 MB mesmo após compressão.');
     }
     const query = caption?.trim() ? `?caption=${encodeURIComponent(caption.trim().slice(0, 500))}` : '';
     const response = await fetch(`/api${path}${query}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.token || ''}`,
-        'Content-Type': file.type.split(';')[0] || 'image/png',
+        'Content-Type': file.type.split(';')[0] || 'image/jpeg',
       },
       body: file,
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || 'Não foi possível enviar a imagem.');
+    if (!response.ok) {
+      const error = new Error(data.error || 'Não foi possível enviar a imagem.') as Error & { status?: number; code?: string };
+      error.status = response.status;
+      error.code = data.code;
+      throw error;
+    }
     return data;
   }
 
@@ -879,10 +908,62 @@ class ApiService {
     return this.getPrivateBlobUrl(path, 'Não foi possível carregar o áudio.');
   }
 
+  private storePrivateBlobCache(cacheKey: string, blob: Blob) {
+    if (blob.size <= 0 || blob.size > 5 * 1024 * 1024) return;
+    const existing = this.privateBlobCache.get(cacheKey);
+    if (existing) {
+      this.privateBlobCacheBytes -= existing.size;
+      this.privateBlobCache.delete(cacheKey);
+    }
+    this.privateBlobCache.set(cacheKey, { blob, size: blob.size });
+    this.privateBlobCacheBytes += blob.size;
+    while (
+      this.privateBlobCache.size > ApiService.MAX_PRIVATE_BLOB_CACHE_ITEMS
+      || this.privateBlobCacheBytes > ApiService.MAX_PRIVATE_BLOB_CACHE_BYTES
+    ) {
+      const oldestKey = this.privateBlobCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = this.privateBlobCache.get(oldestKey);
+      this.privateBlobCache.delete(oldestKey);
+      if (oldest) this.privateBlobCacheBytes -= oldest.size;
+    }
+  }
+
   private async getPrivateBlobUrl(path: string, fallbackMessage: string): Promise<string> {
-    const response = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${this.token || ''}` } });
-    if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || fallbackMessage); }
-    return URL.createObjectURL(await response.blob());
+    const tokenScope = this.token ? this.token.slice(-16) : 'anon';
+    const cacheKey = `${tokenScope}:${path}`;
+    const cached = this.privateBlobCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU recency
+      this.privateBlobCache.delete(cacheKey);
+      this.privateBlobCache.set(cacheKey, cached);
+      return URL.createObjectURL(cached.blob);
+    }
+
+    let pending = this.inFlightBlobRequests.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        const response = await fetch(`/api${path}`, {
+          headers: { Authorization: `Bearer ${this.token || ''}` },
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          const error = new Error(data.error || fallbackMessage) as Error & { status?: number; code?: string };
+          error.status = response.status;
+          error.code = data.code;
+          throw error;
+        }
+        const blob = await response.blob();
+        this.storePrivateBlobCache(cacheKey, blob);
+        return blob;
+      })().finally(() => {
+        this.inFlightBlobRequests.delete(cacheKey);
+      });
+      this.inFlightBlobRequests.set(cacheKey, pending);
+    }
+
+    const blob = await pending;
+    return URL.createObjectURL(blob);
   }
 
   public getOccurrencesForOp(numeroOp: string) {
@@ -948,6 +1029,10 @@ class ApiService {
 
   public uploadOccurrenceImage(occurrenceId: number, file: Blob, caption?: string) {
     return this.uploadPrivateImage(`/occurrences/${occurrenceId}/image`, file, caption);
+  }
+
+  public uploadOccurrenceAudio(occurrenceId: number, audio: Blob, durationMs: number) {
+    return this.uploadCommunicationAudio(`/occurrences/${occurrenceId}/audio`, audio, durationMs);
   }
 
   public getOccurrenceAttachmentFile(occurrenceId: number, attachmentId: number) {
@@ -1125,6 +1210,78 @@ class ApiService {
     });
   }
 
+  public async sendCopilotVision(
+    images: File[],
+    message = '',
+    history: Array<{ role: 'user' | 'model'; text: string }> = [],
+    language: 'pt-BR' | 'en-US' | 'es-ES' = 'pt-BR',
+    personality: 'direct' | 'casual' | 'formal' = 'casual',
+  ): Promise<{ reply: string; mode: 'gemini' | 'data_fallback'; actions?: Array<{ type: string; target: string; label: string }> }> {
+    const limitedImages = images.slice(0, 4);
+    const maxUncompressedBytes = limitedImages.length > 1 ? 220_000 : 320_000;
+    const fileToPayload = async (file: File): Promise<{ mimeType: string; dataBase64: string }> => {
+      const readBlobAsBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          const commaIndex = result.indexOf(',');
+          resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
+        };
+        reader.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+        reader.readAsDataURL(blob);
+      });
+
+      const supported = file.type === 'image/png' || file.type === 'image/jpeg' || file.type === 'image/webp';
+      if (supported && file.size <= maxUncompressedBytes) {
+        return { mimeType: file.type, dataBase64: await readBlobAsBase64(file) };
+      }
+
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Não foi possível processar a imagem selecionada.'));
+          el.src = objectUrl;
+        });
+        const natW = img.naturalWidth || 1280;
+        const natH = img.naturalHeight || 720;
+        const scale = Math.min(1, 1280 / Math.max(natW, natH));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(natW * scale));
+        canvas.height = Math.max(1, Math.round(natH * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Falha ao preparar imagem para leitura.');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        const targetMime = file.type === 'image/png' && canvas.width * canvas.height <= maxUncompressedBytes ? 'image/png' : 'image/jpeg';
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, targetMime, targetMime === 'image/jpeg' ? 0.84 : undefined),
+        );
+        if (!blob) throw new Error('Falha ao preparar imagem para leitura.');
+        return {
+          mimeType: blob.type || targetMime,
+          dataBase64: await readBlobAsBase64(blob),
+        };
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+
+    const prepared = await Promise.all(limitedImages.map(fileToPayload));
+
+    return this.request('/copilot/vision', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: message.trim().slice(0, 2000),
+        images: prepared,
+        history: history.slice(-6),
+        language,
+        personality,
+      }),
+    });
+  }
+
   public async sendCopilotAudio(audio: Blob, history: Array<{ role: 'user' | 'model'; text: string }> = [], language: 'pt-BR' | 'en-US' | 'es-ES' = 'pt-BR', personality: 'direct' | 'casual' | 'formal' = 'casual') {
     const response = await fetch('/api/copilot/audio', {
       method: 'POST',
@@ -1144,6 +1301,53 @@ class ApiService {
 
   public async getCopilotBriefing(): Promise<{ reply: string; mode: 'gemini' | 'data_fallback'; actions?: Array<{ type: string; target: string; label: string }> }> {
     return this.request('/copilot/briefing');
+  }
+
+  public getCopilotConversations() {
+    return this.request<{ conversations: PersistedCopilotConversation[] }>('/copilot/conversations');
+  }
+
+  public createCopilotConversation(payload: {
+    id?: string;
+    title?: string;
+    updatedAt?: string;
+    messages?: PersistedCopilotMessageInput[];
+  }) {
+    return this.request<{ conversation: PersistedCopilotConversation }>('/copilot/conversations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public renameCopilotConversation(conversationId: string, title: string) {
+    return this.request<{ conversation: { id: string; title: string; updatedAt: string } }>(`/copilot/conversations/${encodeURIComponent(conversationId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+  }
+
+  public deleteCopilotConversation(conversationId: string) {
+    return this.request<{ success: boolean }>(`/copilot/conversations/${encodeURIComponent(conversationId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  public clearCopilotConversation(conversationId: string, welcomeMessage?: PersistedCopilotMessageInput) {
+    return this.request<{ conversation: PersistedCopilotConversation }>(`/copilot/conversations/${encodeURIComponent(conversationId)}/clear`, {
+      method: 'POST',
+      body: JSON.stringify(welcomeMessage ? { welcomeMessage } : {}),
+    });
+  }
+
+  public appendCopilotMessages(
+    conversationId: string,
+    messages: PersistedCopilotMessageInput[],
+    titleHint?: string,
+  ) {
+    return this.request<{ conversation: PersistedCopilotConversation }>(`/copilot/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ messages, ...(titleHint ? { titleHint } : {}) }),
+    });
   }
 
   public async createFeedback(input: { category: FeedbackCategory; title: string; description: string; sourceScreen?: string }) {
@@ -1177,6 +1381,29 @@ class ApiService {
 
   public async deleteEmployee(id: number) {
     return this.request<{ success: boolean }>(`/employees/${id}`, { method: 'DELETE' });
+  }
+
+  // Smart Media Storage & 1GB Cloud SQL Protection
+  public getStorageStatus() {
+    return this.request<StorageStatusSummary>('/storage/status');
+  }
+
+  public getAdminStorageMetrics() {
+    return this.request<AdminStorageMetrics>('/admin/storage');
+  }
+
+  public runAdminRetentionSweep() {
+    return this.request<RetentionSweepSummary>('/admin/storage/retention/run', { method: 'POST' });
+  }
+
+  public migrateLegacyStorageBlobs() {
+    return this.request<{
+      totalFound: number;
+      migratedCount: number;
+      deletedFromPgCount: number;
+      storageMode: 'gcs' | 'local';
+      targetBucket: string;
+    }>('/admin/storage/migrate-legacy', { method: 'POST' });
   }
 }
 
@@ -1262,6 +1489,86 @@ export interface EmployeeMetrics {
   unlinkedOperators: number;
   departmentsCount: number;
   departments: string[];
+}
+
+export interface StorageStatusSummary {
+  usedBytes: number;
+  usedMb: number;
+  totalMb: number;
+  freeMb: number;
+  usedPercent: number;
+  dailyGrowthMb: number;
+  estimatedDaysRemaining: number | null;
+  warningThresholdReached: boolean;
+  degradedMode: boolean;
+  checkedAt: string;
+  storageMode: 'gcs' | 'local';
+  hotBucket: string;
+  coldBucket: string;
+}
+
+export interface AdminStorageMetrics extends StorageStatusSummary {
+  retentionSummary: {
+    hotAttachments: number;
+    coldAttachments: number;
+    deletedAttachments: number;
+    transcribedAudioCount: number;
+    legacyPostgresBlobCount: number;
+  };
+  recentSnapshots: Array<{
+    snapshotDate: string;
+    usedMb: number;
+  }>;
+  recentRetentionLogs: Array<{
+    id: number;
+    attachmentId: number | null;
+    sourceTable: string;
+    sourceRecordId: number | null;
+    status: string;
+    movedAt: string;
+    reason: string;
+    bucketName: string | null;
+  }>;
+  thresholds: {
+    warningPercent: number;
+    degradedPercent: number;
+  };
+  policySummary: {
+    occurrencesText: string;
+    imagesAndDrawings: string;
+    audioRecordings: string;
+    freeChatText: string;
+    casualMedia: string;
+  };
+}
+
+export interface RetentionSweepSummary {
+  executedAt: string;
+  movedToColdCount: number;
+  deletedImagesCount: number;
+  deletedAudioCount: number;
+  deletedFreeChatCount: number;
+  deletedCopilotChatsCount?: number;
+  errorsCount: number;
+}
+
+export interface PersistedCopilotMessageInput {
+  id: string;
+  sender: 'user' | 'assistant';
+  text: string;
+  createdAt?: string;
+  mode?: 'gemini' | 'data_fallback';
+  actions?: Array<{ type: string; target: string; label: string }>;
+  forwardedFrom?: { authorName: string; body?: string; hasAudio?: boolean };
+  imageCount?: number;
+  error?: boolean;
+}
+
+export interface PersistedCopilotConversation {
+  id: string;
+  title: string;
+  updatedAt: string;
+  messages: Array<PersistedCopilotMessageInput & { createdAt: string }>;
 }
 
 export const api = new ApiService();

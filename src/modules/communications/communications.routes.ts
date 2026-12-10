@@ -11,11 +11,14 @@ import {
   MediaValidationError,
   deletePrivateFile,
   savePrivateFile,
+  sendPrivateStreamError,
   streamPrivateFile,
   validateDrawingData,
   validateImageUpload,
 } from '../../lib/private-storage.ts';
 import { AuditService } from '../../services/audit.service.ts';
+import { transcribeAudioBuffer } from '../storage/audio-transcription.service.ts';
+import { requireMediaUploadCapacity } from '../storage/storage-monitor.service.ts';
 
 const router = Router();
 router.use(requirePermission('communications:read'));
@@ -55,6 +58,8 @@ type MessageTableCols = {
   audioStoragePath: boolean;
   audioMimeType: boolean;
   audioDurationMs: boolean;
+  transcriptionText: boolean;
+  retentionStatus: boolean;
   deletedAt: boolean;
   deletedByUid: boolean;
   updatedAt: boolean;
@@ -84,6 +89,8 @@ function buildMessageTableCols(cols: Set<string>): MessageTableCols {
     audioStoragePath: cols.has('audio_storage_path'),
     audioMimeType: cols.has('audio_mime_type'),
     audioDurationMs: cols.has('audio_duration_ms'),
+    transcriptionText: cols.has('transcription_text'),
+    retentionStatus: cols.has('retention_status'),
     deletedAt: cols.has('deleted_at'),
     deletedByUid: cols.has('deleted_by_uid'),
     updatedAt: cols.has('updated_at'),
@@ -151,7 +158,7 @@ async function getCommunicationSchemaSupport(): Promise<CommunicationSchemaSuppo
     && support.userAvatarUrl;
   schemaSupportCache = {
     value: support,
-    expiresAt: allComplete ? now + 3_600_000 : now + 60_000,
+    expiresAt: allComplete ? now + 3_600_000 : now + 5_000,
   };
   return support;
 }
@@ -168,6 +175,8 @@ function directMessageSelectCols(cols: MessageTableCols) {
     ...(cols.audioStoragePath ? { audioStoragePath: communicationDirectMessages.audioStoragePath } : {}),
     ...(cols.audioMimeType ? { audioMimeType: communicationDirectMessages.audioMimeType } : {}),
     ...(cols.audioDurationMs ? { audioDurationMs: communicationDirectMessages.audioDurationMs } : {}),
+    ...(cols.transcriptionText ? { transcriptionText: communicationDirectMessages.transcriptionText } : {}),
+    ...(cols.retentionStatus ? { retentionStatus: communicationDirectMessages.retentionStatus } : {}),
     ...(cols.deletedAt ? { deletedAt: communicationDirectMessages.deletedAt } : {}),
     ...(cols.deletedByUid ? { deletedByUid: communicationDirectMessages.deletedByUid } : {}),
     ...(cols.updatedAt ? { updatedAt: communicationDirectMessages.updatedAt } : {}),
@@ -191,6 +200,8 @@ function groupMessageSelectCols(cols: MessageTableCols) {
     ...(cols.audioStoragePath ? { audioStoragePath: communicationMessages.audioStoragePath } : {}),
     ...(cols.audioMimeType ? { audioMimeType: communicationMessages.audioMimeType } : {}),
     ...(cols.audioDurationMs ? { audioDurationMs: communicationMessages.audioDurationMs } : {}),
+    ...(cols.transcriptionText ? { transcriptionText: communicationMessages.transcriptionText } : {}),
+    ...(cols.retentionStatus ? { retentionStatus: communicationMessages.retentionStatus } : {}),
     ...(cols.deletedAt ? { deletedAt: communicationMessages.deletedAt } : {}),
     ...(cols.deletedByUid ? { deletedByUid: communicationMessages.deletedByUid } : {}),
     ...(cols.updatedAt ? { updatedAt: communicationMessages.updatedAt } : {}),
@@ -212,6 +223,8 @@ type MessageInsertFields = {
   audioStoragePath?: string;
   audioMimeType?: string;
   audioDurationMs?: number;
+  transcriptionText?: string | null;
+  retentionStatus?: string;
   attachmentType?: string;
   imageStoragePath?: string;
   imageMimeType?: string;
@@ -230,6 +243,8 @@ type InsertedMessageRow = {
   audioStoragePath?: string | null;
   audioMimeType?: string | null;
   audioDurationMs?: number | null;
+  transcriptionText?: string | null;
+  retentionStatus?: string | null;
   deletedAt?: Date | null;
   deletedByUid?: string | null;
   updatedAt?: Date;
@@ -253,6 +268,8 @@ function messageReturningSql(cols: MessageTableCols, parentAliasSql: string): SQ
   if (cols.audioStoragePath) parts.push(sql.raw('audio_storage_path AS "audioStoragePath"'));
   if (cols.audioMimeType) parts.push(sql.raw('audio_mime_type AS "audioMimeType"'));
   if (cols.audioDurationMs) parts.push(sql.raw('audio_duration_ms AS "audioDurationMs"'));
+  if (cols.transcriptionText) parts.push(sql.raw('transcription_text AS "transcriptionText"'));
+  if (cols.retentionStatus) parts.push(sql.raw('retention_status AS "retentionStatus"'));
   if (cols.deletedAt) parts.push(sql.raw('deleted_at AS "deletedAt"'));
   if (cols.deletedByUid) parts.push(sql.raw('deleted_by_uid AS "deletedByUid"'));
   if (cols.updatedAt) parts.push(sql.raw('updated_at AS "updatedAt"'));
@@ -300,6 +317,14 @@ async function insertMessageRow(
   if (cols.audioDurationMs && fields.audioDurationMs !== undefined) {
     columnNames.push(sql.raw('audio_duration_ms'));
     columnValues.push(sql`${fields.audioDurationMs}`);
+  }
+  if (cols.transcriptionText && fields.transcriptionText !== undefined) {
+    columnNames.push(sql.raw('transcription_text'));
+    columnValues.push(sql`${fields.transcriptionText}`);
+  }
+  if (cols.retentionStatus && fields.retentionStatus !== undefined) {
+    columnNames.push(sql.raw('retention_status'));
+    columnValues.push(sql`${fields.retentionStatus}`);
   }
   if (cols.attachmentType && fields.attachmentType !== undefined) {
     columnNames.push(sql.raw('attachment_type'));
@@ -349,6 +374,8 @@ function publicMessage<T extends {
   audioStoragePath?: string | null;
   audioMimeType?: string | null;
   audioDurationMs?: number | null;
+  transcriptionText?: string | null;
+  retentionStatus?: string | null;
   imageStoragePath?: string | null;
   attachmentType?: string | null;
   imageMimeType?: string | null;
@@ -356,14 +383,37 @@ function publicMessage<T extends {
   drawingData?: Record<string, unknown> | null;
 }>(message: T) {
   const { audioStoragePath, imageStoragePath, ...visibleMessage } = message;
+  const expired = visibleMessage.retentionStatus === 'DELETED';
   return {
     ...visibleMessage,
-    hasAudio: Boolean(audioStoragePath),
-    hasImage: Boolean(imageStoragePath),
+    hasAudio: Boolean(audioStoragePath) && !expired,
+    hasImage: Boolean(imageStoragePath) && !expired,
+    transcriptionText: visibleMessage.transcriptionText ?? null,
+    retentionStatus: visibleMessage.retentionStatus ?? 'HOT',
     attachmentType: visibleMessage.attachmentType ?? (imageStoragePath ? 'IMAGE' : null),
     imageMimeType: visibleMessage.imageMimeType ?? null,
     imageSizeBytes: visibleMessage.imageSizeBytes ?? null,
     drawingData: visibleMessage.drawingData ?? null,
+  };
+}
+
+function publicLastMessage<T extends {
+  body: string;
+  authorUid: string;
+  authorName: string;
+  createdAt: Date;
+  deletedAt?: Date | null;
+  imageStoragePath?: string | null;
+  audioStoragePath?: string | null;
+  attachmentType?: string | null;
+}>(message: T | undefined) {
+  if (!message) return null;
+  const { imageStoragePath, audioStoragePath, ...rest } = message;
+  return {
+    ...rest,
+    hasImage: Boolean(imageStoragePath),
+    hasAudio: Boolean(audioStoragePath),
+    attachmentType: rest.attachmentType ?? (imageStoragePath ? 'IMAGE' : null),
   };
 }
 
@@ -529,6 +579,10 @@ router.get('/direct', asyncHandler(async (req, res) => {
         authorUid: communicationDirectMessages.authorUid,
         authorName: communicationDirectMessages.authorName,
         createdAt: communicationDirectMessages.createdAt,
+        ...(support.directMessages.imageStoragePath ? { imageStoragePath: communicationDirectMessages.imageStoragePath } : {}),
+        ...(support.directMessages.audioStoragePath ? { audioStoragePath: communicationDirectMessages.audioStoragePath } : {}),
+        ...(support.directMessages.attachmentType ? { attachmentType: communicationDirectMessages.attachmentType } : {}),
+        ...(support.directMessages.deletedAt ? { deletedAt: communicationDirectMessages.deletedAt } : {}),
       }).from(communicationDirectMessages).innerJoin(communicationDirectMembers, and(
         eq(communicationDirectMembers.conversationId, communicationDirectMessages.conversationId),
         eq(communicationDirectMembers.userId, req.user!.userId),
@@ -569,7 +623,7 @@ router.get('/direct', asyncHandler(async (req, res) => {
         department: other.department,
         role: other.role,
         avatarUrl: 'avatarUrl' in other ? (other.avatarUrl ?? null) : null,
-        lastMessage: latestByConversation.get(conversation.id) || null,
+        lastMessage: publicLastMessage(latestByConversation.get(conversation.id)),
         unreadCount: unreadByConversation.get(conversation.id) || 0,
       }] : [];
     });
@@ -731,7 +785,7 @@ router.get('/direct/:id/messages/:messageId/audio', asyncHandler(async (req, res
   const [message] = await db.select({ path: communicationDirectMessages.audioStoragePath, mimeType: communicationDirectMessages.audioMimeType })
     .from(communicationDirectMessages).where(and(eq(communicationDirectMessages.id, messageId), eq(communicationDirectMessages.conversationId, conversationId))).limit(1);
   if (!message?.path || !message.mimeType) return res.status(404).json({ error: 'Áudio não encontrado.' });
-  return streamAudio(message.path, message.mimeType, res, () => { if (!res.headersSent) res.status(503).json({ error: 'Não foi possível carregar o áudio.' }); else res.destroy(); });
+  return streamAudio(message.path, message.mimeType, res, (error) => sendPrivateStreamError(res, error, 'Não foi possível carregar o áudio.'));
 }));
 
 router.get('/direct/:id/messages/:messageId/image', asyncHandler(async (req, res) => {
@@ -746,10 +800,7 @@ router.get('/direct/:id/messages/:messageId/image', asyncHandler(async (req, res
     ...(support.directMessages.deletedAt ? { deletedAt: communicationDirectMessages.deletedAt } : {}),
   }).from(communicationDirectMessages).where(and(eq(communicationDirectMessages.id, messageId), eq(communicationDirectMessages.conversationId, conversationId))).limit(1);
   if (!message?.path || !message.mimeType || ('deletedAt' in message && message.deletedAt)) return res.status(404).json({ error: 'Imagem não encontrada.' });
-  return streamPrivateFile(message.path, message.mimeType, `chat-direct-${messageId}`, res, () => {
-    if (!res.headersSent) res.status(503).json({ error: 'Não foi possível carregar a imagem.' });
-    else res.destroy();
-  });
+  return streamPrivateFile(message.path, message.mimeType, `chat-direct-${messageId}`, res, (error) => sendPrivateStreamError(res, error, 'Não foi possível carregar a imagem.'));
 }));
 
 router.put('/direct/:id/messages/:messageId/drawing', requirePermission('communications:write'), allowBodyFields('drawingData'), asyncHandler(async (req, res) => {
@@ -838,6 +889,31 @@ router.patch('/direct/:id/read', requirePermission('communications:write'), asyn
   return res.json({ success: true });
 }));
 
+router.post('/direct/start', requirePermission('communications:write'), allowBodyFields('recipientId'), asyncHandler(async (req, res) => {
+  const recipientId = Number(req.body.recipientId);
+  if (!Number.isInteger(recipientId) || recipientId < 1 || recipientId === req.user!.userId) {
+    return res.status(400).json({ error: 'Destinatário inválido.' });
+  }
+  const [recipient] = await db.select({ id: users.id }).from(users)
+    .where(and(eq(users.id, recipientId), eq(users.status, 'ACTIVE'), inArray(users.role, ['ADMIN', 'SUPERVISOR', 'OPERATOR']))).limit(1);
+  if (!recipient) return res.status(404).json({ error: 'Usuário ativo não encontrado.' });
+  const [lowerId, higherId] = [req.user!.userId, recipientId].sort((left, right) => left - right);
+  const directKey = `${lowerId}:${higherId}`;
+  const result = await db.transaction(async (tx) => {
+    const [inserted] = await tx.insert(communicationDirectConversations)
+      .values({ directKey, createdByUid: req.user!.uid })
+      .onConflictDoNothing({ target: communicationDirectConversations.directKey }).returning();
+    let conversation = inserted;
+    if (!conversation) {
+      [conversation] = await tx.select().from(communicationDirectConversations).where(eq(communicationDirectConversations.directKey, directKey)).limit(1);
+    }
+    if (!conversation) throw new Error('Não foi possível iniciar a conversa.');
+    await insertDirectMembers(tx, conversation.id, [req.user!.userId, recipientId]);
+    return { conversationId: conversation.id };
+  });
+  return res.status(200).json(result);
+}));
+
 router.post('/direct/messages', requirePermission('communications:write'), allowBodyFields('recipientId', 'body'), asyncHandler(async (req, res) => {
   const recipientId = Number(req.body.recipientId);
   const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
@@ -902,7 +978,7 @@ router.post('/direct/:id/messages', requirePermission('communications:write'), a
   return res.status(201).json(publicMessage(message));
 }));
 
-router.post('/direct/:id/audio', requirePermission('communications:write'), express.raw({ type: 'audio/*', limit: MAX_AUDIO_BYTES }), asyncHandler(async (req, res) => {
+router.post('/direct/:id/audio', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: 'audio/*', limit: MAX_AUDIO_BYTES }), asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Conversa inválida.' });
   const support = await getCommunicationSchemaSupport();
@@ -915,7 +991,10 @@ router.post('/direct/:id/audio', requirePermission('communications:write'), expr
   if (!audio) return;
   const extension = audio.mimeType === 'audio/ogg' ? 'ogg' : audio.mimeType === 'audio/mp4' ? 'm4a' : audio.mimeType === 'audio/mpeg' ? 'mp3' : 'webm';
   const objectPath = `communications/direct/${id}/${randomUUID()}.${extension}`;
-  const storedPath = await savePrivateFile(objectPath, audio.buffer, audio.mimeType);
+  const [storedPath, transcriptionText] = await Promise.all([
+    savePrivateFile(objectPath, audio.buffer, audio.mimeType, 'hot'),
+    transcribeAudioBuffer(audio.buffer, audio.mimeType),
+  ]);
   try {
     const message = await insertMessageRow(
       db,
@@ -931,13 +1010,29 @@ router.post('/direct/:id/audio', requirePermission('communications:write'), expr
         audioStoragePath: storedPath,
         audioMimeType: audio.mimeType,
         audioDurationMs: audio.durationMs,
+        ...(cols.transcriptionText ? { transcriptionText } : {}),
+        ...(cols.retentionStatus ? { retentionStatus: 'HOT' } : {}),
       },
     );
+    await AuditService.record({
+      userId: req.user!.uid,
+      userEmail: req.user!.loginName,
+      action: 'CREATE',
+      entity: 'SYSTEM',
+      entityId: String(message.id),
+      details: {
+        type: 'COMMUNICATION_DIRECT_AUDIO',
+        conversationId: id,
+        sizeBytes: audio.buffer.length,
+        durationMs: audio.durationMs,
+        transcribed: Boolean(transcriptionText),
+      },
+    }, req);
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(storedPath).catch(() => undefined); throw error; }
 }));
 
-router.post('/direct/:id/image', requirePermission('communications:write'), express.raw({ type: IMAGE_RAW_TYPES, limit: MAX_IMAGE_BYTES }), asyncHandler(async (req, res) => {
+router.post('/direct/:id/image', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: IMAGE_RAW_TYPES, limit: MAX_IMAGE_BYTES }), asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Conversa inválida.' });
   const support = await getCommunicationSchemaSupport();
@@ -957,7 +1052,7 @@ router.post('/direct/:id/image', requirePermission('communications:write'), expr
     ? req.query.caption.trim().slice(0, 500)
     : 'Imagem anexada';
   const objectPath = `communications/direct/${id}/${randomUUID()}.${validated.extension}`;
-  const storedPath = await savePrivateFile(objectPath, req.body, validated.mimeType);
+  const storedPath = await savePrivateFile(objectPath, req.body, validated.mimeType, 'hot');
   try {
     const message = await insertMessageRow(
       db,
@@ -971,6 +1066,7 @@ router.post('/direct/:id/image', requirePermission('communications:write'), expr
         authorUid: req.user!.uid,
         authorName: req.user!.name,
         ...(cols.attachmentType ? { attachmentType: 'IMAGE' } : {}),
+        ...(cols.retentionStatus ? { retentionStatus: 'HOT' } : {}),
         imageStoragePath: storedPath,
         imageMimeType: validated.mimeType,
         ...(cols.imageSizeBytes ? { imageSizeBytes: req.body.length } : {}),
@@ -1015,6 +1111,10 @@ router.get('/groups', asyncHandler(async (req, res) => {
         authorUid: communicationMessages.authorUid,
         authorName: communicationMessages.authorName,
         createdAt: communicationMessages.createdAt,
+        ...(support.groupMessages.imageStoragePath ? { imageStoragePath: communicationMessages.imageStoragePath } : {}),
+        ...(support.groupMessages.audioStoragePath ? { audioStoragePath: communicationMessages.audioStoragePath } : {}),
+        ...(support.groupMessages.attachmentType ? { attachmentType: communicationMessages.attachmentType } : {}),
+        ...(support.groupMessages.deletedAt ? { deletedAt: communicationMessages.deletedAt } : {}),
       }).from(communicationMessages).innerJoin(communicationGroupMembers, and(
         eq(communicationGroupMembers.groupId, communicationMessages.groupId),
         eq(communicationGroupMembers.userId, req.user!.userId),
@@ -1049,7 +1149,7 @@ router.get('/groups', asyncHandler(async (req, res) => {
       sector: group.sector,
       createdAt: group.createdAt,
       canDelete: createdByUid === req.user!.uid,
-      lastMessage: latestByGroup.get(group.id) || null,
+      lastMessage: publicLastMessage(latestByGroup.get(group.id)),
       unreadCount: unreadByGroup.get(group.id) || 0,
     }));
   });
@@ -1239,7 +1339,7 @@ router.get('/groups/:id/messages/:messageId/audio', asyncHandler(async (req, res
   const [message] = await db.select({ path: communicationMessages.audioStoragePath, mimeType: communicationMessages.audioMimeType })
     .from(communicationMessages).where(and(eq(communicationMessages.id, messageId), eq(communicationMessages.groupId, groupId))).limit(1);
   if (!message?.path || !message.mimeType) return res.status(404).json({ error: 'Áudio não encontrado.' });
-  return streamAudio(message.path, message.mimeType, res, () => { if (!res.headersSent) res.status(503).json({ error: 'Não foi possível carregar o áudio.' }); else res.destroy(); });
+  return streamAudio(message.path, message.mimeType, res, (error) => sendPrivateStreamError(res, error, 'Não foi possível carregar o áudio.'));
 }));
 
 router.get('/groups/:id/messages/:messageId/image', asyncHandler(async (req, res) => {
@@ -1254,10 +1354,7 @@ router.get('/groups/:id/messages/:messageId/image', asyncHandler(async (req, res
     ...(support.groupMessages.deletedAt ? { deletedAt: communicationMessages.deletedAt } : {}),
   }).from(communicationMessages).where(and(eq(communicationMessages.id, messageId), eq(communicationMessages.groupId, groupId))).limit(1);
   if (!message?.path || !message.mimeType || ('deletedAt' in message && message.deletedAt)) return res.status(404).json({ error: 'Imagem não encontrada.' });
-  return streamPrivateFile(message.path, message.mimeType, `chat-group-${messageId}`, res, () => {
-    if (!res.headersSent) res.status(503).json({ error: 'Não foi possível carregar a imagem.' });
-    else res.destroy();
-  });
+  return streamPrivateFile(message.path, message.mimeType, `chat-group-${messageId}`, res, (error) => sendPrivateStreamError(res, error, 'Não foi possível carregar a imagem.'));
 }));
 
 router.put('/groups/:id/messages/:messageId/drawing', requirePermission('communications:write'), allowBodyFields('drawingData'), asyncHandler(async (req, res) => {
@@ -1385,7 +1482,7 @@ router.post('/groups/:id/messages', requirePermission('communications:write'), a
   );
   return res.status(201).json(publicMessage(message));
 }));
-router.post('/groups/:id/audio', requirePermission('communications:write'), express.raw({ type: 'audio/*', limit: MAX_AUDIO_BYTES }), asyncHandler(async (req, res) => {
+router.post('/groups/:id/audio', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: 'audio/*', limit: MAX_AUDIO_BYTES }), asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Grupo inválido.' });
   const support = await getCommunicationSchemaSupport();
@@ -1398,7 +1495,10 @@ router.post('/groups/:id/audio', requirePermission('communications:write'), expr
   if (!audio) return;
   const extension = audio.mimeType === 'audio/ogg' ? 'ogg' : audio.mimeType === 'audio/mp4' ? 'm4a' : audio.mimeType === 'audio/mpeg' ? 'mp3' : 'webm';
   const objectPath = `communications/groups/${id}/${randomUUID()}.${extension}`;
-  const storedPath = await savePrivateFile(objectPath, audio.buffer, audio.mimeType);
+  const [storedPath, transcriptionText] = await Promise.all([
+    savePrivateFile(objectPath, audio.buffer, audio.mimeType, 'hot'),
+    transcribeAudioBuffer(audio.buffer, audio.mimeType),
+  ]);
   try {
     const message = await insertMessageRow(
       db,
@@ -1414,13 +1514,29 @@ router.post('/groups/:id/audio', requirePermission('communications:write'), expr
         audioStoragePath: storedPath,
         audioMimeType: audio.mimeType,
         audioDurationMs: audio.durationMs,
+        ...(cols.transcriptionText ? { transcriptionText } : {}),
+        ...(cols.retentionStatus ? { retentionStatus: 'HOT' } : {}),
       },
     );
+    await AuditService.record({
+      userId: req.user!.uid,
+      userEmail: req.user!.loginName,
+      action: 'CREATE',
+      entity: 'SYSTEM',
+      entityId: String(message.id),
+      details: {
+        type: 'COMMUNICATION_GROUP_AUDIO',
+        groupId: id,
+        sizeBytes: audio.buffer.length,
+        durationMs: audio.durationMs,
+        transcribed: Boolean(transcriptionText),
+      },
+    }, req);
     return res.status(201).json(publicMessage(message));
   } catch (error) { await deletePrivateFile(storedPath).catch(() => undefined); throw error; }
 }));
 
-router.post('/groups/:id/image', requirePermission('communications:write'), express.raw({ type: IMAGE_RAW_TYPES, limit: MAX_IMAGE_BYTES }), asyncHandler(async (req, res) => {
+router.post('/groups/:id/image', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: IMAGE_RAW_TYPES, limit: MAX_IMAGE_BYTES }), asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Grupo inválido.' });
   const support = await getCommunicationSchemaSupport();
@@ -1440,7 +1556,7 @@ router.post('/groups/:id/image', requirePermission('communications:write'), expr
     ? req.query.caption.trim().slice(0, 500)
     : 'Imagem anexada';
   const objectPath = `communications/groups/${id}/${randomUUID()}.${validated.extension}`;
-  const storedPath = await savePrivateFile(objectPath, req.body, validated.mimeType);
+  const storedPath = await savePrivateFile(objectPath, req.body, validated.mimeType, 'hot');
   try {
     const message = await insertMessageRow(
       db,
@@ -1454,6 +1570,7 @@ router.post('/groups/:id/image', requirePermission('communications:write'), expr
         authorUid: req.user!.uid,
         authorName: req.user!.name,
         ...(cols.attachmentType ? { attachmentType: 'IMAGE' } : {}),
+        ...(cols.retentionStatus ? { retentionStatus: 'HOT' } : {}),
         imageStoragePath: storedPath,
         imageMimeType: validated.mimeType,
         ...(cols.imageSizeBytes ? { imageSizeBytes: req.body.length } : {}),
@@ -1476,13 +1593,40 @@ router.post('/groups/:id/image', requirePermission('communications:write'), expr
 
 router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error('Communications request failed:', error);
-  const status = typeof error === 'object' && error !== null && 'status' in error && Number((error as { status?: unknown }).status) === 413 ? 413 : 503;
-  if (status === 413) {
+  if (error instanceof MediaValidationError) {
+    return res.status(400).json({ error: error.message });
+  }
+  const errObj = typeof error === 'object' && error !== null
+    ? (error as {
+      status?: unknown;
+      statusCode?: unknown;
+      type?: unknown;
+      code?: unknown;
+      cause?: { code?: unknown };
+    })
+    : null;
+  const rawStatus = Number(errObj?.status ?? errObj?.statusCode);
+  if (rawStatus === 413 || errObj?.type === 'entity.too.large') {
     return res.status(413).json({ error: 'O arquivo excede o limite de 5 MB.' });
   }
-  const errObj = typeof error === 'object' && error !== null ? (error as { code?: unknown; cause?: { code?: unknown } }) : null;
+  if (rawStatus === 415 || errObj?.type === 'encoding.unsupported') {
+    return res.status(415).json({ error: 'Formato de mídia não suportado.' });
+  }
+  if (rawStatus === 400 || errObj?.type === 'entity.parse.failed' || errObj?.type === 'request.aborted') {
+    return res.status(400).json({ error: 'Não foi possível processar os dados enviados. Tente novamente.' });
+  }
+  if (rawStatus === 507) {
+    return res.status(507).json({
+      error: 'Armazenamento quase cheio - envie só texto por enquanto',
+      code: 'STORAGE_DEGRADED_MODE',
+    });
+  }
   const rawCode = errObj?.code ?? errObj?.cause?.code;
-  const safeCode = typeof rawCode === 'string' && /^[A-Za-z0-9_]{2,24}$/.test(rawCode) ? rawCode : null;
+  const safeCode = typeof rawCode === 'string' && /^[A-Za-z0-9_-]{2,32}$/.test(rawCode)
+    ? rawCode
+    : typeof rawCode === 'number' && Number.isInteger(rawCode)
+      ? String(rawCode)
+      : null;
   if (safeCode === '42703' || safeCode === '42P01') {
     schemaSupportCache = null;
   }

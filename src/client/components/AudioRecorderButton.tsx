@@ -28,14 +28,22 @@ export const AudioRecorderButton: React.FC<{ onRecorded: (blob: Blob, durationMs
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
       const mimeType = MIME_PREFERENCE.find(type => MediaRecorder.isTypeSupported(type));
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const options: MediaRecorderOptions = mimeType
+        ? { mimeType, audioBitsPerSecond: 64_000 }
+        : { audioBitsPerSecond: 64_000 };
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(stream, options);
+      } catch {
+        recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      }
       recorderRef.current = recorder; chunksRef.current = []; startedAtRef.current = Date.now();
       recorder.ondataavailable = event => { if (event.data.size) chunksRef.current.push(event.data); };
       recorder.onstop = async () => {
         const duration = Math.min(MAX_MS, Date.now() - startedAtRef.current);
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         stopTracks(); setRecording(false);
-        if (blob.size > 5 * 1024 * 1024) { setError(t('O áudio excede o limite de 5 MB.')); return; }
+        if (blob.size > 5 * 1024 * 1024) { setError(t('O áudio excede o limite máximo de 5 MB mesmo após compressão.')); return; }
         if (blob.size < 1) return;
         setBusy(true); try { await onRecorded(blob, duration); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível enviar o áudio.'); } finally { setBusy(false); }
       };

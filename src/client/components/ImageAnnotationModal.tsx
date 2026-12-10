@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUpRight, Circle, Eye, EyeOff, PenLine, RotateCcw, Save, Trash2, Type, X,
+  ArrowUpRight, Circle, Copy, Download, Eye, EyeOff, PenLine, RotateCcw, Save, Trash2, Type, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import type { DrawingOverlayData, DrawingPoint, DrawingStroke, DrawingTool } from '../api.ts';
 import { translateText } from '../i18n/index.ts';
+import { renderImageUrlToPngBlob } from '../lib/image-editor.ts';
 import { DrawingOverlaySvg } from './DrawingOverlaySvg.tsx';
 
 interface ImageAnnotationModalProps {
@@ -44,9 +45,13 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
 
   const [textDraftPoint, setTextDraftPoint] = useState<DrawingPoint | null>(null);
   const [textInput, setTextInput] = useState('');
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [panning, setPanning] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const panDragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -56,19 +61,34 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
     setTextDraftPoint(null);
     setTextInput('');
     setError('');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
   }, [open, initialDrawing]);
+
+  const applyZoom = (nextRaw: number) => {
+    const nextZoom = Math.round(Math.min(4, Math.max(1, nextRaw)) * 100) / 100;
+    setZoom(nextZoom);
+    if (nextZoom <= 1.01) setPan({ x: 0, y: 0 });
+  };
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !saving) {
         if (textDraftPoint) setTextDraftPoint(null);
+        else if (zoom > 1.01) applyZoom(1);
         else onClose();
+      } else if (event.key === '+' || event.key === '=') {
+        applyZoom(zoom + 0.25);
+      } else if (event.key === '-' || event.key === '_') {
+        applyZoom(zoom - 0.25);
+      } else if (event.key === '0') {
+        applyZoom(1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, saving, textDraftPoint, onClose]);
+  }, [open, saving, textDraftPoint, zoom, onClose]);
 
   if (!open) return null;
 
@@ -84,7 +104,21 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (readOnly || showOriginalOnly) return;
+    if (readOnly || showOriginalOnly) {
+      if (zoom > 1.01 && event.button === 0) {
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        panDragRef.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          originX: pan.x,
+          originY: pan.y,
+        };
+        setPanning(true);
+      }
+      return;
+    }
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     const pt = getNormalizedPoint(event.clientX, event.clientY);
 
@@ -108,6 +142,12 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (panDragRef.current && panDragRef.current.pointerId === event.pointerId) {
+      const dx = event.clientX - panDragRef.current.startX;
+      const dy = event.clientY - panDragRef.current.startY;
+      setPan({ x: panDragRef.current.originX + dx, y: panDragRef.current.originY + dy });
+      return;
+    }
     if (activePointerIdRef.current !== event.pointerId || !draftStroke) return;
     event.preventDefault();
     const pt = getNormalizedPoint(event.clientX, event.clientY);
@@ -124,6 +164,12 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
   };
 
   const finishStroke = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (panDragRef.current && panDragRef.current.pointerId === event.pointerId) {
+      panDragRef.current = null;
+      setPanning(false);
+      try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+      return;
+    }
     if (activePointerIdRef.current !== event.pointerId) return;
     activePointerIdRef.current = null;
     try {
@@ -182,37 +228,114 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
         strokes: draftStroke ? [...strokes, draftStroke] : strokes,
       };
 
+  const hasStrokes = strokes.length > 0;
+
   return (
     <div
-      className="fixed inset-0 z-[110] flex flex-col bg-slate-950/92 text-white backdrop-blur-sm"
+      data-theme-preserve="dark"
+      className="fixed inset-0 z-[110] flex flex-col bg-[#0D1117]/95 text-[#F0F6FC] backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label={translateText(title)}
     >
       {/* Top toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2.5 sm:px-5">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2D333B] bg-[#161B22] px-3 py-2.5 sm:px-5">
         <div className="min-w-0">
-          <h3 className="truncate text-sm font-semibold text-white">{translateText(title)}</h3>
-          <p className="text-[11px] text-slate-400">
-            {readOnly
-              ? translateText('Visualização com camada de anotação separada da imagem original.')
-              : translateText('A imagem original permanece intacta; apenas os traços são salvos por cima.')}
-          </p>
+          <h3 className="truncate text-sm font-semibold text-[#F0F6FC]">{translateText(title)}</h3>
+          {(!readOnly || hasStrokes) && (
+            <p className="text-[11px] text-[#9EA7B3]">
+              {readOnly
+                ? translateText('Visualização com camada de anotação separada da imagem original.')
+                : translateText('A imagem original permanece intacta; apenas os traços são salvos por cima.')}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-0.5 rounded-lg border border-[#30363D] bg-[#21262D] px-1 py-0.5">
+            <button
+              type="button"
+              disabled={zoom <= 1}
+              onClick={() => applyZoom(zoom - 0.25)}
+              aria-label={translateText('Diminuir zoom')}
+              title={`${translateText('Diminuir zoom')} (-)`}
+              className="rounded p-1 text-[#C9D1D9] transition hover:bg-[#30363D] hover:text-white disabled:opacity-35"
+            >
+              <ZoomOut size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => applyZoom(1)}
+              title={translateText('Resetar zoom (0)')}
+              className="min-w-11 px-1 text-center text-[11px] font-medium text-[#E6EDF3] tabular-nums hover:text-amber-300"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              disabled={zoom >= 4}
+              onClick={() => applyZoom(zoom + 0.25)}
+              aria-label={translateText('Aumentar zoom')}
+              title={`${translateText('Aumentar zoom')} (+)`}
+              className="rounded p-1 text-[#C9D1D9] transition hover:bg-[#30363D] hover:text-white disabled:opacity-35"
+            >
+              <ZoomIn size={14} />
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={() => setShowOriginalOnly((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-              showOriginalOnly
-                ? 'border-amber-400 bg-amber-400/20 text-amber-200'
-                : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-            }`}
+            onClick={async () => {
+              try {
+                const blob = await renderImageUrlToPngBlob(imageUrl, showOriginalOnly ? [] : strokes);
+                if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+                  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                }
+              } catch { /* ignore */ }
+            }}
+            aria-label={translateText('Copiar imagem')}
+            title={translateText('Copiar imagem')}
+            className="rounded-lg border border-[#30363D] bg-[#21262D] p-1.5 text-[#C9D1D9] transition hover:bg-[#30363D] hover:text-white"
           >
-            {showOriginalOnly ? <Eye size={14} /> : <EyeOff size={14} />}
-            <span>{showOriginalOnly ? translateText('Mostrar desenho') : translateText('Só original')}</span>
+            <Copy size={15} />
           </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const blob = await renderImageUrlToPngBlob(imageUrl, showOriginalOnly ? [] : strokes);
+                const dlUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = dlUrl;
+                a.download = 'anexo-imagem.png';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+              } catch { /* ignore */ }
+            }}
+            aria-label={translateText('Baixar imagem')}
+            title={translateText('Baixar imagem')}
+            className="rounded-lg border border-[#30363D] bg-[#21262D] p-1.5 text-[#C9D1D9] transition hover:bg-[#30363D] hover:text-white"
+          >
+            <Download size={15} />
+          </button>
+
+          {(!readOnly || hasStrokes) && (
+            <button
+              type="button"
+              onClick={() => setShowOriginalOnly((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                showOriginalOnly
+                  ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                  : 'border-[#30363D] bg-[#21262D] text-[#E6EDF3] hover:bg-[#30363D]'
+              }`}
+            >
+              {showOriginalOnly ? <Eye size={14} /> : <EyeOff size={14} />}
+              <span>{showOriginalOnly ? translateText('Mostrar desenho') : translateText('Só original')}</span>
+            </button>
+          )}
 
           {!readOnly && onSave && (
             <button
@@ -231,7 +354,7 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
             disabled={saving}
             onClick={onClose}
             aria-label={translateText('Fechar')}
-            className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 transition hover:bg-slate-700 hover:text-white"
+            className="rounded-lg border border-[#30363D] bg-[#21262D] p-1.5 text-[#C9D1D9] transition hover:bg-[#30363D] hover:text-white"
           >
             <X size={18} />
           </button>
@@ -313,16 +436,40 @@ export const ImageAnnotationModal: React.FC<ImageAnnotationModalProps> = ({
       )}
 
       {/* Stage */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-3 sm:p-6">
+      <div
+        onWheel={(e) => {
+          e.preventDefault();
+          applyZoom(zoom + (e.deltaY < 0 ? 0.2 : -0.2));
+        }}
+        onMouseDown={(e) => {
+          if (readOnly && e.target === e.currentTarget && !saving) onClose();
+        }}
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-6"
+      >
         <div
           ref={stageRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={finishStroke}
           onPointerCancel={finishStroke}
-          style={{ touchAction: readOnly ? 'auto' : 'none' }}
-          className={`relative inline-block max-h-full max-w-full select-none overflow-hidden rounded-lg border border-slate-700 bg-black shadow-2xl ${
-            readOnly || showOriginalOnly ? 'cursor-default' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair'
+          onDoubleClick={() => {
+            if (readOnly || showOriginalOnly) applyZoom(zoom > 1.05 ? 1 : 2);
+          }}
+          style={{
+            touchAction: readOnly && zoom <= 1.01 ? 'auto' : 'none',
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+            transformOrigin: 'center center',
+          }}
+          className={`relative inline-block max-h-full max-w-full select-none overflow-hidden rounded-lg border border-[#30363D] bg-black shadow-2xl ${
+            readOnly || showOriginalOnly
+              ? panning
+                ? 'cursor-grabbing'
+                : zoom > 1.01
+                  ? 'cursor-grab'
+                  : 'cursor-zoom-in'
+              : tool === 'text'
+                ? 'cursor-text'
+                : 'cursor-crosshair'
           }`}
         >
           <img

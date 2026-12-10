@@ -44,6 +44,46 @@ test('body validator rejects prototype-pollution keys and oversized fields', () 
   }
 });
 
+test('body validator allows bounded base64 images only on copilot vision route', () => {
+  const visionReq = {
+    ...request('127.0.0.1', {
+      message: 'Analise esta tela',
+      images: [{ mimeType: 'image/png', dataBase64: 'A'.repeat(250_000) }],
+    }),
+    originalUrl: '/api/copilot/vision',
+  } as any;
+  const visionRes = response();
+  let visionContinued = false;
+  validateRequestBody(visionReq, visionRes, () => { visionContinued = true; });
+  assert.equal(visionContinued, true);
+  assert.equal(visionRes.statusCode, 200);
+
+  const oversizedTextReq = {
+    ...request('127.0.0.1', {
+      message: 'x'.repeat(10_001),
+      images: [{ mimeType: 'image/png', dataBase64: 'A'.repeat(250_000) }],
+    }),
+    originalUrl: '/api/copilot/vision',
+  } as any;
+  const oversizedTextRes = response();
+  let textContinued = false;
+  validateRequestBody(oversizedTextReq, oversizedTextRes, () => { textContinued = true; });
+  assert.equal(textContinued, false);
+  assert.equal(oversizedTextRes.statusCode, 400);
+
+  const otherRouteReq = {
+    ...request('127.0.0.1', {
+      images: [{ mimeType: 'image/png', dataBase64: 'A'.repeat(250_000) }],
+    }),
+    originalUrl: '/api/copilot/chat',
+  } as any;
+  const otherRouteRes = response();
+  let otherContinued = false;
+  validateRequestBody(otherRouteReq, otherRouteRes, () => { otherContinued = true; });
+  assert.equal(otherContinued, false);
+  assert.equal(otherRouteRes.statusCode, 400);
+});
+
 test('field allowlist rejects unexpected form properties', () => {
   const middleware = allowBodyFields('name', 'email');
   const res = response();

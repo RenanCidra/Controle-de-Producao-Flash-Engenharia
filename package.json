@@ -11,7 +11,7 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
-    "test": "tsx --test src/middleware/request-protection.test.ts src/modules/occurrences/occurrence-engine.test.ts src/modules/occurrences/occurrence-stats.test.ts src/modules/occurrences/occurrence-import.test.ts src/lib/private-storage.test.ts src/modules/notifications/notification-rules.test.ts",
+    "test": "tsx --test src/middleware/request-protection.test.ts src/modules/occurrences/occurrence-engine.test.ts src/modules/occurrences/occurrence-stats.test.ts src/modules/occurrences/occurrence-import.test.ts src/lib/private-storage.test.ts src/modules/notifications/notification-rules.test.ts src/modules/storage/smart-media-retention.test.ts src/modules/copilot/copilot-history.test.ts",
     "preview": "vite preview",
     "db:migrate:access": "tsx src/db/migrations/run-access-migration.ts",
     "db:migrate:auth-sessions": "tsx src/db/migrations/run-auth-sessions-migration.ts",
@@ -21,10 +21,14 @@
     "db:migrate:communications": "tsx src/db/migrations/run-communications-migration.ts",
     "db:migrate:feedback": "tsx src/db/migrations/run-feedback-migration.ts",
     "db:migrate:protheus-mirrors": "tsx src/db/migrations/run-protheus-mirror-migration.ts",
+    "db:migrate:smart-media": "tsx src/db/migrations/run-smart-media-migration.ts",
+    "db:migrate:pg-media": "tsx src/db/migrations/migrate-pg-media-to-gcs.ts",
+    "db:migrate:copilot": "tsx src/db/migrations/run-copilot-migration.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@google-cloud/storage": "^9.0.0",
     "@google/genai": "^2.32.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/web-push": "^3.6.4",

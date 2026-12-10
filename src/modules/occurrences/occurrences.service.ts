@@ -1,15 +1,14 @@
 import { AuditService } from '../../services/audit.service.ts';
 import type { AuthenticatedRequest } from '../../middleware/auth.middleware.ts';
 import { hasPermission } from '../../middleware/access-control.ts';
-import { randomUUID } from 'node:crypto';
 import {
   MediaValidationError,
-  copyPrivateFile,
-  deletePrivateFile,
-  savePrivateFile,
+  generatePrivateSignedUrl,
+  validateAudioUpload,
   validateDrawingData,
   validateImageUpload,
 } from '../../lib/private-storage.ts';
+import { transcribeAudioBuffer } from '../storage/audio-transcription.service.ts';
 import {
   ALL_ACCEPTED_STATUS_INPUTS,
   OCCURRENCE_PRIORITIES,
@@ -345,17 +344,15 @@ export class OccurrencesService {
 
     if (sourceImage) {
       const ext = sourceImage.mimeType === 'image/png' ? 'png' : sourceImage.mimeType === 'image/webp' ? 'webp' : 'jpg';
-      const targetPath = `occurrences/${created.id}/${randomUUID()}.${ext}`;
       try {
-        const copiedPath = await copyPrivateFile(sourceImage.storagePath, targetPath, sourceImage.mimeType);
-        await OccurrencesRepository.attachImage({
+        await OccurrencesRepository.attachCopiedImage({
           occurrenceId: created.id,
           actor: { id: actor.id, uid: actor.uid, name: actor.name },
-          storagePath: copiedPath,
+          sourceStoragePath: sourceImage.storagePath,
           mimeType: sourceImage.mimeType,
+          extension: ext,
           sizeBytes: sourceImage.sizeBytes,
           drawingData: sourceImage.drawingData,
-          recordEvent: false,
         });
       } catch (copyError) {
         console.error('Failed to copy source message image into occurrence:', copyError);
@@ -628,16 +625,14 @@ export class OccurrencesService {
     }
 
     const caption = this.optionalText(captionRaw, 'Legenda', 300);
-    const objectPath = `occurrences/${id}/${randomUUID()}.${validated.extension}`;
-    const storedPath = await savePrivateFile(objectPath, buffer, validated.mimeType);
 
     try {
       const attachment = await OccurrencesRepository.attachImage({
         occurrenceId: id,
         actor: { id: actor.id, uid: actor.uid, name: actor.name },
-        storagePath: storedPath,
+        buffer,
         mimeType: validated.mimeType,
-        sizeBytes: buffer.length,
+        extension: validated.extension,
         caption,
       });
       if (!attachment) throw new OccurrenceNotFoundError('Ocorrência não encontrada.');
@@ -653,7 +648,64 @@ export class OccurrencesService {
 
       return attachment;
     } catch (error) {
-      await deletePrivateFile(storedPath).catch(() => undefined);
+      return mapRepoError(error);
+    }
+  }
+
+  static async uploadAudio(
+    idRaw: string,
+    actor: OccurrenceActor,
+    buffer: Buffer,
+    declaredMimeType: string | undefined,
+    durationMsRaw: unknown,
+    req: AuthenticatedRequest,
+  ) {
+    const id = this.parseId(idRaw);
+    const existing = await OccurrencesRepository.findOccurrence(id);
+    if (!existing) throw new OccurrenceNotFoundError('Ocorrência não encontrada.');
+
+    const parsedDuration = durationMsRaw !== undefined && durationMsRaw !== null && durationMsRaw !== ''
+      ? Number(durationMsRaw)
+      : null;
+
+    let validated;
+    try {
+      validated = validateAudioUpload(buffer, declaredMimeType, parsedDuration);
+    } catch (error) {
+      throw new OccurrenceInputError(error instanceof MediaValidationError ? error.message : 'Áudio inválido.');
+    }
+
+    const transcriptionText = await transcribeAudioBuffer(buffer, validated.mimeType);
+
+    try {
+      const attachment = await OccurrencesRepository.attachAudio({
+        occurrenceId: id,
+        actor: { id: actor.id, uid: actor.uid, name: actor.name },
+        buffer,
+        mimeType: validated.mimeType,
+        extension: validated.extension,
+        durationMs: validated.durationMs,
+        transcriptionText,
+      });
+      if (!attachment) throw new OccurrenceNotFoundError('Ocorrência não encontrada.');
+
+      await AuditService.record({
+        userId: actor.uid,
+        userEmail: actor.email || actor.loginName,
+        action: 'UPDATE',
+        entity: 'PRODUCTION_OCCURRENCE',
+        entityId: String(id),
+        details: {
+          event: 'AUDIO_ATTACHED',
+          attachmentId: attachment.id,
+          sizeBytes: buffer.length,
+          durationMs: validated.durationMs,
+          transcribed: Boolean(transcriptionText),
+        },
+      }, req);
+
+      return attachment;
+    } catch (error) {
       return mapRepoError(error);
     }
   }
@@ -704,10 +756,19 @@ export class OccurrencesService {
     const attachmentId = this.parseId(attachmentIdRaw);
     const file = await OccurrencesRepository.findAttachmentFile(id, attachmentId);
     const path = file?.originalImagePath || file?.storagePath;
-    if (!file || !path || !file.mimeType) {
-      throw new OccurrenceNotFoundError('Anexo não encontrado.');
+    if (!file || file.retentionStatus === 'DELETED' || !path || !file.mimeType) {
+      throw new OccurrenceNotFoundError('Anexo não encontrado ou expirado pela política de retenção.');
     }
     return { path, mimeType: file.mimeType, attachmentId: file.id };
+  }
+
+  static async getAttachmentSignedUrl(idRaw: string, attachmentIdRaw: string) {
+    const file = await this.getAttachmentFile(idRaw, attachmentIdRaw);
+    const signedUrl = await generatePrivateSignedUrl(file.path);
+    return {
+      signedUrl,
+      fallbackUrl: `/api/occurrences/${this.parseId(idRaw)}/attachments/${file.attachmentId}/file`,
+    };
   }
 
   private static parseId(value: string) {

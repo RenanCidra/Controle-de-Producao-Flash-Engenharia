@@ -1,6 +1,6 @@
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../../middleware/auth.middleware.ts';
-import { streamPrivateFile } from '../../lib/private-storage.ts';
+import { sendPrivateStreamError, streamPrivateFile } from '../../lib/private-storage.ts';
 import {
   ALL_ACCEPTED_STATUS_INPUTS,
   OCCURRENCE_SECTORS,
@@ -200,6 +200,23 @@ export class OccurrencesController {
     } catch (error) { return respondError(res, error); }
   }
 
+  static async uploadAudio(req: AuthenticatedRequest, res: Response) {
+    try {
+      if (!Buffer.isBuffer(req.body)) {
+        return res.status(415).json({ error: 'Envie um áudio WebM/Opus, Ogg/Opus ou M4A de até 5 MB.' });
+      }
+      const attachment = await OccurrencesService.uploadAudio(
+        req.params.id,
+        actor(req),
+        req.body,
+        req.get('content-type'),
+        req.query.durationMs,
+        req,
+      );
+      return res.status(201).json(attachment);
+    } catch (error) { return respondError(res, error); }
+  }
+
   static async saveAttachmentDrawing(req: AuthenticatedRequest, res: Response) {
     try {
       const updated = await OccurrencesService.saveAttachmentDrawing(
@@ -221,11 +238,14 @@ export class OccurrencesController {
         file.mimeType,
         `occurrence-${req.params.id}-attachment-${file.attachmentId}`,
         res,
-        () => {
-          if (!res.headersSent) res.status(503).json({ error: 'Não foi possível carregar o anexo.' });
-          else res.destroy();
-        },
+        (error) => sendPrivateStreamError(res, error, 'Não foi possível carregar o anexo.'),
       );
+    } catch (error) { return respondError(res, error); }
+  }
+
+  static async getAttachmentSignedUrl(req: AuthenticatedRequest, res: Response) {
+    try {
+      return res.json(await OccurrencesService.getAttachmentSignedUrl(req.params.id, req.params.attachmentId));
     } catch (error) { return respondError(res, error); }
   }
 }

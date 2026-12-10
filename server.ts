@@ -7,6 +7,7 @@ import apiRouter from './src/routes.ts';
 import { apiRateLimit } from './src/middleware/request-protection.ts';
 import { TokenService } from './src/services/token.service.ts';
 import { startNotificationEscalationWorker } from './src/modules/notifications/notifications.service.ts';
+import { startMediaRetentionWorker } from './src/modules/storage/media-retention.service.ts';
 import { ensureIncrementalMigrations } from './src/db/ensure-migrations.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,7 +33,7 @@ async function startServer() {
       // Ignore malformed values instead of weakening the frame policy.
     }
   }
-  const trustedProxyHops = Number.parseInt(process.env.TRUST_PROXY_HOPS || '0', 10);
+  const trustedProxyHops = Number.parseInt(process.env.TRUST_PROXY_HOPS || (process.env.K_SERVICE ? '1' : '0'), 10);
   app.set('trust proxy', Number.isInteger(trustedProxyHops) && trustedProxyHops > 0 ? trustedProxyHops : false);
   app.disable('x-powered-by');
 
@@ -83,7 +84,7 @@ async function startServer() {
   });
   // Apply the IP limit before JSON/form parsing to reduce unauthenticated resource pressure.
   app.use('/api', apiRateLimit);
-  app.use(express.json({ limit: '10mb', strict: true }));
+  app.use(express.json({ limit: '12mb', strict: true }));
   app.use(express.urlencoded({ extended: false, limit: '64kb', parameterLimit: 100 }));
 
   // Mount ERP API
@@ -110,6 +111,9 @@ async function startServer() {
 
   // Global Error Handler
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.type === 'entity.too.large' || err?.status === 413) {
+      return res.status(413).json({ error: 'O tamanho total enviado excede o limite permitido.' });
+    }
     console.error('Unhandled server error:', err);
     res.status(500).json({ error: 'Erro interno no servidor. Consulte os logs do sistema.' });
   });
@@ -128,6 +132,7 @@ async function startServer() {
     console.log('📦 Database connectivity is reported by GET /api/health.');
     if (!localPreviewAuth) {
       startNotificationEscalationWorker(60_000);
+      startMediaRetentionWorker(24 * 60 * 60 * 1000);
     }
   });
 }
