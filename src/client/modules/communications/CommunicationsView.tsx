@@ -2244,7 +2244,7 @@ export const CommunicationsView: React.FC<{
             />
           </div>
         </> : <div className="m-auto max-w-md px-6 text-center"><div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-white text-[#916B19] shadow-sm"><MessageCircle size={28}/></div><h2 className="text-lg font-semibold text-[#263548]">Sua comunicação de produção</h2><p className="mt-2 text-sm leading-6 text-slate-500">Selecione uma conversa, grupo ou ocorrência. As mensagens ficam visíveis apenas para seus participantes.</p></div>}
-        {error && <p role="alert" className="border-t border-slate-200/70 bg-transparent px-4 py-1.5 text-[11px] text-slate-500">{error}</p>}
+        {error && <div role="alert" className="flex items-center justify-between gap-3 border-t border-slate-200/70 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span className="min-w-0 truncate">{error}</span>{body.trim() && <button type="button" onClick={() => { setError(''); void send(); }} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar novamente</button>}</div>}
         <AnimatePresence>
           {messageDetails && <>
             <motion.button type="button" aria-label={translateText('Fechar detalhes da mensagem')} onClick={() => setMessageDetails(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-30 bg-black/30 lg:hidden" />
