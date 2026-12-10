@@ -2169,7 +2169,7 @@ export const CommunicationsView: React.FC<{
               />
             )}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} groupId={selectedGroupId} conversationKey={`group:${selectedGroupId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'group', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onEdit={openMessageEditor} onToggleReaction={toggleMessageReaction}/></div>}</div>
-            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
+            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mentionCandidates={directory} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
             <PreSendImageModal
               contained
               open={Boolean(pendingImageFiles?.length)}
@@ -2200,7 +2200,7 @@ export const CommunicationsView: React.FC<{
               />
             )}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} directId={selectedDirectId} conversationKey={`direct:${selectedDirectId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'direct', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onEdit={openMessageEditor} onToggleReaction={toggleMessageReaction}/></div>}</div>
-            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
+            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mentionCandidates={directory} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
             <PreSendImageModal
               contained
               open={Boolean(pendingImageFiles?.length)}
@@ -2770,11 +2770,26 @@ const ConversationLastMessagePreview: React.FC<{
   );
 };
 
-const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void; send: () => void; sending: boolean; mediaDisabled?: boolean; degradedNotice?: string | null; onSendAudio: (audio: Blob, durationMs: number) => Promise<void>; onSelectImages: (files: File[]) => void; onSelectFiles: (files: File[]) => void; replyingTo: Message | null; cancelReply: () => void }> = ({ body, setBody, send, sending, mediaDisabled = false, degradedNotice = null, onSendAudio, onSelectImages, onSelectFiles, replyingTo, cancelReply }) => {
+const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void; send: () => void; sending: boolean; mentionCandidates: DirectoryUser[]; mediaDisabled?: boolean; degradedNotice?: string | null; onSendAudio: (audio: Blob, durationMs: number) => Promise<void>; onSelectImages: (files: File[]) => void; onSelectFiles: (files: File[]) => void; replyingTo: Message | null; cancelReply: () => void }> = ({ body, setBody, send, sending, mentionCandidates, mediaDisabled = false, degradedNotice = null, onSendAudio, onSelectImages, onSelectFiles, replyingTo, cancelReply }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   useAutoResizeTextarea(textareaRef, body, 168);
+  const mentionOptions = mentionQuery === null ? [] : mentionCandidates
+    .filter(user => user.name.toLocaleLowerCase().includes(mentionQuery.toLocaleLowerCase()))
+    .slice(0, 6);
+  const updateBody = (value: string) => {
+    setBody(value);
+    const token = value.split(/\s/).at(-1) || '';
+    setMentionQuery(token.startsWith('@') && token.length <= 40 ? token.slice(1) : null);
+  };
+  const selectMention = (user: DirectoryUser) => {
+    const prefix = body.replace(/\S*$/, '');
+    setBody(`${prefix}@${user.name} `);
+    setMentionQuery(null);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
   return <form data-chat-composer onSubmit={event => { event.preventDefault(); void send(); }} className="relative z-10 flex shrink-0 flex-col gap-2 border-t border-[#DCE3EB] bg-[#F1F4F7] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-4">
   {degradedNotice && <div role="status" className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"><AlertTriangle size={15} className="shrink-0 text-amber-600" /><span>{degradedNotice}</span></div>}
   {replyingTo && <div className="flex items-center gap-2 rounded-xl border-l-2 border-[#FFAA00] bg-white px-3 py-2 shadow-sm"><span className="min-w-0 flex-1"><b className="block text-[10px] text-[#916B19]">{translateText('Respondendo a')} {replyingTo.authorName}</b><small className="block truncate text-xs text-slate-600">{replyingTo.body}</small></span><button type="button" onClick={cancelReply} aria-label={translateText('Cancelar resposta')} className="rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-[#F1F4F7]"><X size={16}/></button></div>}
@@ -2808,7 +2823,7 @@ const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void
       ref={textareaRef}
       aria-label={translateText('Digite uma mensagem')}
       value={body}
-      onChange={event => setBody(event.target.value)}
+      onChange={event => updateBody(event.target.value)}
       onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}
       maxLength={4000}
       rows={1}
@@ -2818,6 +2833,10 @@ const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void
     {body.trim() ? <button type="submit" disabled={sending} title={sending ? translateText('Enviando mensagem…') : translateText('Enviar mensagem')} aria-label={sending ? translateText('Enviando mensagem') : translateText('Enviar mensagem')} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFAA00] text-[#151C25] transition-colors hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-50"><SendPlaneIcon size={18}/></button>
       : <AudioRecorderButton onRecorded={onSendAudio} disabled={sending || mediaDisabled} label={mediaDisabled ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : translateText('Gravar áudio')} buttonClassName="!border-transparent !bg-transparent hover:!border-transparent hover:!bg-[#F1F4F7]"/>}
   </div>
+  {mentionOptions.length > 0 && <div role="listbox" aria-label={translateText('Sugestões de menção')} className="flex max-h-48 flex-col overflow-y-auto rounded-xl border border-[#DCE3EB] bg-white p-1 shadow-lg">
+    <span className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">{translateText('Mencionar participante')}</span>
+    {mentionOptions.map(user => <button key={user.id} type="button" role="option" onMouseDown={event => { event.preventDefault(); selectMention(user); }} className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-[#263548] hover:bg-[#F1F4F7]"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#263548] text-[10px] font-bold text-[#FFAA00]">{user.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}</span><span className="min-w-0 truncate"><b className="block truncate">{user.name}</b>{user.department && <small className="block truncate text-[11px] text-slate-500">{user.department}</small>}</span></button>)}
+  </div>}
 </form>;
 };
 
