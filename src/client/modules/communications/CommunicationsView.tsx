@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Check, CheckCheck, ChevronDown, Copy, Forward, Home, Image as ImageIcon, ImagePlus, Info, MessageCircle, MessageSquarePlus, Mic, MoreVertical, Pin, Plus, Reply, Search, Smile, Sparkles, Star, Trash2, UserRound, Users, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, CheckCheck, ChevronDown, Copy, Forward, Home, Image as ImageIcon, ImagePlus, Info, MessageCircle, MessageSquarePlus, Mic, MoreVertical, Pencil, Pin, Plus, Reply, Search, Smile, Sparkles, Star, Trash2, UserRound, Users, X } from 'lucide-react';
 import { api, type AuthUser, type DrawingOverlayData, type FeedbackCategory, type StorageStatusSummary } from '../../api.ts';
 import { UserAccountMenu } from '../../components/UserAccountMenu.tsx';
 import { AudioRecorderButton } from '../../components/AudioRecorderButton.tsx';
@@ -42,7 +42,7 @@ type LastMessageSummary = Pick<Message, 'id' | 'body' | 'authorUid' | 'authorNam
 type Group = { id: number; name: string; sector: string; createdAt: string; unreadCount: number; canDelete?: boolean; lastMessage: LastMessageSummary | null };
 type MessageReaction = { emoji: string; count: number; reactedByMe: boolean };
 type MessageReader = { userId: number; name: string; department: string | null; avatarUrl?: string | null; readAt: string };
-type Message = { id: number; body: string; authorUid: string; authorName: string; createdAt: string; replyToMessageId?: number | null; hasAudio?: boolean; audioDurationMs?: number | null; audioPreviewUrl?: string; transcriptionText?: string | null; retentionStatus?: string | null; hasImage?: boolean; attachmentType?: string | null; imageMimeType?: string | null; imageSizeBytes?: number | null; drawingData?: DrawingOverlayData | null; imagePreviewUrl?: string; deletedAt?: string | null; reactions?: MessageReaction[]; readByCount?: number; recipientCount?: number; readBy?: MessageReader[] };
+type Message = { id: number; body: string; authorUid: string; authorName: string; createdAt: string; editedAt?: string | null; replyToMessageId?: number | null; hasAudio?: boolean; audioDurationMs?: number | null; audioPreviewUrl?: string; transcriptionText?: string | null; retentionStatus?: string | null; hasImage?: boolean; attachmentType?: string | null; imageMimeType?: string | null; imageSizeBytes?: number | null; drawingData?: DrawingOverlayData | null; imagePreviewUrl?: string; deletedAt?: string | null; reactions?: MessageReaction[]; readByCount?: number; recipientCount?: number; readBy?: MessageReader[] };
 type DirectoryUser = { id: number; name: string; department: string | null; role?: string; avatarUrl?: string | null };
 type DirectConversation = {
   conversationId: number;
@@ -154,6 +154,10 @@ export const CommunicationsView: React.FC<{
   const [hasOlderSearchResults, setHasOlderSearchResults] = useState(false);
   const [messageToDelete, setMessageToDelete] = useState<Message | null>(null);
   const [deletingMessage, setDeletingMessage] = useState(false);
+  const [messageToEdit, setMessageToEdit] = useState<Message | null>(null);
+  const [messageEditBody, setMessageEditBody] = useState('');
+  const [editingMessage, setEditingMessage] = useState(false);
+  const [messageEditError, setMessageEditError] = useState('');
   const [conversationAction, setConversationAction] = useState<'clear' | 'delete-group' | null>(null);
   const [runningConversationAction, setRunningConversationAction] = useState(false);
   const [conversationInfoOpen, setConversationInfoOpen] = useState(false);
@@ -493,6 +497,10 @@ export const CommunicationsView: React.FC<{
       } else if (messageToDelete && !deletingMessage) {
         event.preventDefault();
         setMessageToDelete(null);
+      } else if (messageToEdit && !editingMessage) {
+        event.preventDefault();
+        setMessageToEdit(null);
+        setMessageEditError('');
       } else if (newConversation) {
         event.preventDefault();
         setNewConversation(false);
@@ -506,7 +514,7 @@ export const CommunicationsView: React.FC<{
     };
     document.addEventListener('keydown', closeCurrentSelectionOnEscape);
     return () => document.removeEventListener('keydown', closeCurrentSelectionOnEscape);
-  }, [pendingImageFiles, forwardingMessage, conversationAction, runningConversationAction, messageToDelete, deletingMessage, newConversation, newGroup, replyingTo]);
+  }, [pendingImageFiles, forwardingMessage, conversationAction, runningConversationAction, messageToDelete, deletingMessage, messageToEdit, editingMessage, newConversation, newGroup, replyingTo]);
 
   const loadGroups = useCallback(async () => {
     if (localPreview) {
@@ -1022,6 +1030,44 @@ export const CommunicationsView: React.FC<{
     } finally {
       setDeletingMessage(false);
     }
+  };
+
+  const editMessage = async () => {
+    if (!messageToEdit || editingMessage) return;
+    const body = messageEditBody.trim();
+    if (!body || body.length > 4000) { setMessageEditError('A mensagem deve ter entre 1 e 4.000 caracteres.'); return; }
+    if (body === messageToEdit.body) { setMessageToEdit(null); return; }
+    setEditingMessage(true);
+    setMessageEditError('');
+    try {
+      const editedAt = new Date().toISOString();
+      const updated: Message = localPreview
+        ? { ...messageToEdit, body, editedAt }
+        : selectedGroupId !== null
+          ? await api.editCommunicationGroupMessage(selectedGroupId, messageToEdit.id, body)
+          : selectedDirectId !== null
+            ? await api.editCommunicationDirectMessage(selectedDirectId, messageToEdit.id, body)
+            : (() => { throw new Error('Conversa indisponível.'); })();
+      const update = (message: Message) => message.id === updated.id ? { ...message, ...updated } : message;
+      const nextMessages = messagesRef.current.map(update);
+      setMessages(nextMessages);
+      messagesRef.current = nextMessages;
+      setSearchResults(previous => previous.map(update));
+      const activeKey = selectedGroupId !== null ? `group:${selectedGroupId}` : selectedDirectId !== null ? `direct:${selectedDirectId}` : null;
+      if (activeKey) saveMessagesToCache(activeKey, nextMessages, hasOlderMessagesRef.current);
+      if (!localPreview) await Promise.all([loadGroups(), loadDirects()]);
+      setMessageToEdit(null);
+      setError('');
+    } catch (e: any) {
+      setMessageEditError(e?.message || 'Não foi possível editar a mensagem.');
+    } finally {
+      setEditingMessage(false);
+    }
+  };
+  const openMessageEditor = (message: Message) => {
+    setMessageToEdit(message);
+    setMessageEditBody(message.body);
+    setMessageEditError('');
   };
 
   const confirmConversationAction = async () => {
@@ -2014,7 +2060,7 @@ export const CommunicationsView: React.FC<{
                 onOpenOp={(op) => onNavigate?.('traceability', { search: op })}
               />
             )}
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} groupId={selectedGroupId} conversationKey={`group:${selectedGroupId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'group', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onToggleReaction={toggleMessageReaction}/></div>}</div>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} groupId={selectedGroupId} conversationKey={`group:${selectedGroupId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'group', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onEdit={openMessageEditor} onToggleReaction={toggleMessageReaction}/></div>}</div>
             <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
             <PreSendImageModal
               contained
@@ -2045,7 +2091,7 @@ export const CommunicationsView: React.FC<{
                 onOpenOp={(op) => onNavigate?.('traceability', { search: op })}
               />
             )}
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} directId={selectedDirectId} conversationKey={`direct:${selectedDirectId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'direct', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onToggleReaction={toggleMessageReaction}/></div>}</div>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} directId={selectedDirectId} conversationKey={`direct:${selectedDirectId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'direct', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onEdit={openMessageEditor} onToggleReaction={toggleMessageReaction}/></div>}</div>
             <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
             <PreSendImageModal
               contained
@@ -2082,6 +2128,8 @@ export const CommunicationsView: React.FC<{
     {conversationAction && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" onMouseDown={event => { if (event.target === event.currentTarget && !runningConversationAction) setConversationAction(null); }}><section role="alertdialog" aria-modal="true" aria-labelledby="conversation-action-title" className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5 shadow-2xl"><div><h3 id="conversation-action-title" className="font-semibold text-[#263548]">{conversationAction === 'clear' ? translateText('Limpar conversa?') : translateText('Apagar grupo?')}</h3><p className="mt-2 text-sm leading-5 text-slate-600">{conversationAction === 'clear' ? translateText('As mensagens serão ocultadas somente para você. Os outros participantes continuarão vendo o histórico.') : translateText('O grupo e todas as mensagens serão removidos para todos os participantes. Essa ação não pode ser desfeita.')}</p></div><div className="flex justify-end gap-2"><button type="button" disabled={runningConversationAction} onClick={() => setConversationAction(null)} className="rounded-lg border border-[#DCE3EB] px-3 py-2 text-sm text-slate-600 disabled:opacity-50">{translateText('Cancelar')}</button><button type="button" disabled={runningConversationAction} onClick={() => void confirmConversationAction()} className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-white disabled:opacity-50 ${conversationAction === 'clear' ? 'bg-[#263548] hover:bg-[#334155]' : 'bg-rose-600 hover:bg-rose-700'}`}><Trash2 size={15}/>{runningConversationAction ? translateText('Processando…') : conversationAction === 'clear' ? translateText('Limpar conversa') : translateText('Apagar grupo')}</button></div></section></div>}
 
     {messageToDelete && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" onMouseDown={event => { if (event.target === event.currentTarget && !deletingMessage) setMessageToDelete(null); }}><section role="alertdialog" aria-modal="true" aria-labelledby="delete-message-title" className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5 shadow-2xl"><div><h3 id="delete-message-title" className="font-semibold text-[#263548]">Apagar mensagem para todos?</h3><p className="mt-2 text-sm leading-5 text-slate-600">O conteúdo será substituído por “Mensagem apagada” para todos os participantes. A ação não pode ser desfeita.</p></div><div className="rounded-lg bg-[#F1F4F7] px-3 py-2 text-xs text-slate-500">{messageToDelete.hasAudio ? 'Mensagem de áudio' : messageToDelete.body}</div><div className="flex justify-end gap-2"><button type="button" disabled={deletingMessage} onClick={() => setMessageToDelete(null)} className="rounded-lg border border-[#DCE3EB] px-3 py-2 text-sm text-slate-600 disabled:opacity-50">Cancelar</button><button type="button" disabled={deletingMessage} onClick={() => void deleteMessage()} className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-3 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"><Trash2 size={15}/>{deletingMessage ? 'Apagando…' : 'Apagar mensagem'}</button></div></section></div>}
+
+    {messageToEdit && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" onMouseDown={event => { if (event.target === event.currentTarget && !editingMessage) setMessageToEdit(null); }}><section role="dialog" aria-modal="true" aria-labelledby="edit-message-title" className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl"><div><h3 id="edit-message-title" className="font-semibold text-[#263548]">{translateText('Editar mensagem')}</h3><p className="mt-1 text-xs text-slate-500">{translateText('Você pode editar uma mensagem de texto por até 15 minutos após o envio.')}</p></div><textarea autoFocus rows={5} maxLength={4000} value={messageEditBody} onChange={event => { setMessageEditBody(event.target.value); setMessageEditError(''); }} aria-label={translateText('Texto da mensagem')} className="w-full resize-y rounded-xl border border-[#C8D0DA] p-3 text-sm leading-6 text-[#263548] outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"/>{messageEditError && <p role="alert" className="text-xs text-rose-700">{messageEditError}</p>}<div className="flex items-center justify-between gap-3"><span className="text-[11px] text-slate-400">{messageEditBody.length}/4000</span><div className="flex justify-end gap-2"><button type="button" disabled={editingMessage} onClick={() => setMessageToEdit(null)} className="rounded-lg border border-[#DCE3EB] px-3 py-2 text-sm text-slate-600 disabled:opacity-50">{translateText('Cancelar')}</button><button type="button" disabled={editingMessage || !messageEditBody.trim()} onClick={() => void editMessage()} className="inline-flex items-center gap-2 rounded-lg bg-[#FFAA00] px-3 py-2 text-sm font-semibold text-[#151C25] hover:bg-amber-300 disabled:opacity-50"><Pencil size={15}/>{editingMessage ? translateText('Salvando…') : translateText('Salvar edição')}</button></div></div></section></div>}
 
     {(newGroup || newConversation) && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4">
       {newConversation ? <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-xl">
@@ -2319,7 +2367,7 @@ const GroupDetailsPanel: React.FC<{ group: Group; members: DirectoryUser[]; onCl
   </div>
 </motion.aside>;
 
-const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loadingSearch?: boolean; selectedMessageId: number | null; highlightedMessageId?: number | null; scrollerRef: React.RefObject<HTMLDivElement | null>; loadOlder: () => void; hasOlder: boolean; loadingOlder: boolean; groupId?: number | null; directId?: number | null; conversationKey: string; currentUserUid: string; canConvert?: boolean; messageActions: LocalMessageActions; onTogglePinned: (messageId: number) => void; onToggleFavorite: (messageId: number) => void; onOpenImage: (messageId: number) => void; onConvertToOccurrence: (message: Message) => void; onAskAssistant: (message: Message) => void; onReply: (message: Message) => void; onForward: (message: Message) => void; onDetails: (message: Message) => void; onDelete: (message: Message) => void; onToggleReaction: (message: Message, emoji: string) => void }> = ({ messages, searchQuery = '', loadingSearch = false, selectedMessageId, highlightedMessageId = null, scrollerRef, loadOlder, hasOlder, loadingOlder, groupId, directId, conversationKey, currentUserUid, canConvert = true, messageActions, onTogglePinned, onToggleFavorite, onOpenImage, onConvertToOccurrence, onAskAssistant, onReply, onForward, onDetails, onDelete, onToggleReaction }) => {
+const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loadingSearch?: boolean; selectedMessageId: number | null; highlightedMessageId?: number | null; scrollerRef: React.RefObject<HTMLDivElement | null>; loadOlder: () => void; hasOlder: boolean; loadingOlder: boolean; groupId?: number | null; directId?: number | null; conversationKey: string; currentUserUid: string; canConvert?: boolean; messageActions: LocalMessageActions; onTogglePinned: (messageId: number) => void; onToggleFavorite: (messageId: number) => void; onOpenImage: (messageId: number) => void; onConvertToOccurrence: (message: Message) => void; onAskAssistant: (message: Message) => void; onReply: (message: Message) => void; onForward: (message: Message) => void; onDetails: (message: Message) => void; onDelete: (message: Message) => void; onEdit: (message: Message) => void; onToggleReaction: (message: Message, emoji: string) => void }> = ({ messages, searchQuery = '', loadingSearch = false, selectedMessageId, highlightedMessageId = null, scrollerRef, loadOlder, hasOlder, loadingOlder, groupId, directId, conversationKey, currentUserUid, canConvert = true, messageActions, onTogglePinned, onToggleFavorite, onOpenImage, onConvertToOccurrence, onAskAssistant, onReply, onForward, onDetails, onDelete, onEdit, onToggleReaction }) => {
   const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const [reactionMenuId, setReactionMenuId] = useState<number | null>(null);
   const [menuAbove, setMenuAbove] = useState(false);
@@ -2426,6 +2474,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
                 <MessageMenuItem icon={<Info size={15}/>} label="Dados da mensagem" onClick={() => { onDetails(message); setOpenMenuId(null); }} />
                 {!message.deletedAt && <>
                   <MessageMenuItem icon={<Reply size={15}/>} label="Responder" onClick={() => { onReply(message); setOpenMenuId(null); }} />
+                  {message.authorUid === currentUserUid && Date.now() - new Date(message.createdAt).getTime() <= 15 * 60_000 && !message.hasAudio && !message.hasImage && !message.attachmentType && <MessageMenuItem icon={<Pencil size={15}/>} label="Editar mensagem" onClick={() => { onEdit(message); setOpenMenuId(null); }} />}
                   <MessageMenuItem icon={<Copy size={15}/>} label="Copiar" onClick={() => void copyMessage(message)} />
                   <MessageMenuItem icon={<Smile size={15}/>} label="Reagir" onClick={() => setReactionMenuId(reactionMenuId === message.id ? null : message.id)} />
                   <AnimatePresence initial={false}>
@@ -2476,7 +2525,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
               </p>
             )}
             {!!message.reactions?.length && <div className="mt-2 flex flex-wrap gap-1.5">{message.reactions.map(reaction => <button key={reaction.emoji} type="button" onClick={() => onToggleReaction(message, reaction.emoji)} aria-label={`${reaction.emoji}, ${reaction.count} reações${reaction.reactedByMe ? ', sua reação' : ''}`} aria-pressed={reaction.reactedByMe} className={`rounded-full border px-2 py-0.5 text-xs transition ${reaction.reactedByMe ? 'border-[#D59A12] bg-[#FFF1C8]' : 'border-[#DCE3EB] bg-white hover:bg-[#F1F4F7]'}`}>{reaction.emoji} <span className="text-[10px] text-slate-600">{reaction.count}</span></button>)}</div>}
-            <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-400">{messageActions.favoriteIds.includes(message.id) && <Star size={11} className="fill-amber-400 text-amber-500" aria-label={translateText('Favorita')} />}<time>{formatMessageTime(message.createdAt)}</time>{own && recipientCount > 0 && <span title={readByCount ? `Lida por ${readByCount} de ${recipientCount}` : 'Enviada'} aria-label={readByCount ? `Lida por ${readByCount} de ${recipientCount}` : 'Enviada'} className={readByCount ? 'text-sky-600' : 'text-slate-400'}>{readByCount ? <CheckCheck size={13}/> : <Check size={13}/>}</span>}</div>
+            <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-400">{messageActions.favoriteIds.includes(message.id) && <Star size={11} className="fill-amber-400 text-amber-500" aria-label={translateText('Favorita')} />}{message.editedAt && !message.deletedAt && <span>{translateText('Editada')}</span>}<time>{formatMessageTime(message.createdAt)}</time>{own && recipientCount > 0 && <span title={readByCount ? `Lida por ${readByCount} de ${recipientCount}` : 'Enviada'} aria-label={readByCount ? `Lida por ${readByCount} de ${recipientCount}` : 'Enviada'} className={readByCount ? 'text-sky-600' : 'text-slate-400'}>{readByCount ? <CheckCheck size={13}/> : <Check size={13}/>}</span>}</div>
           </article>;
         })}
       </div>

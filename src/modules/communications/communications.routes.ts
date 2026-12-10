@@ -23,6 +23,7 @@ import { requireMediaUploadCapacity } from '../storage/storage-monitor.service.t
 const router = Router();
 router.use(requirePermission('communications:read'));
 const MESSAGE_PAGE_SIZE = 30;
+const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 const MAX_AUDIO_DURATION_MS = 120_000;
 const AUDIO_MIME_TYPES = new Set(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg']);
@@ -62,6 +63,7 @@ type MessageTableCols = {
   retentionStatus: boolean;
   deletedAt: boolean;
   deletedByUid: boolean;
+  editedAt: boolean;
   updatedAt: boolean;
   attachmentType: boolean;
   imageStoragePath: boolean;
@@ -94,6 +96,7 @@ function buildMessageTableCols(cols: Set<string>): MessageTableCols {
     retentionStatus: cols.has('retention_status'),
     deletedAt: cols.has('deleted_at'),
     deletedByUid: cols.has('deleted_by_uid'),
+    editedAt: cols.has('edited_at'),
     updatedAt: cols.has('updated_at'),
     attachmentType: cols.has('attachment_type'),
     imageStoragePath: cols.has('image_storage_path'),
@@ -176,6 +179,7 @@ function directMessageSelectCols(cols: MessageTableCols) {
     authorName: communicationDirectMessages.authorName,
     body: communicationDirectMessages.body,
     createdAt: communicationDirectMessages.createdAt,
+    ...(cols.editedAt ? { editedAt: communicationDirectMessages.editedAt } : {}),
     ...(cols.replyToMessageId ? { replyToMessageId: communicationDirectMessages.replyToMessageId } : {}),
     ...(cols.audioStoragePath ? { audioStoragePath: communicationDirectMessages.audioStoragePath } : {}),
     ...(cols.audioMimeType ? { audioMimeType: communicationDirectMessages.audioMimeType } : {}),
@@ -184,6 +188,7 @@ function directMessageSelectCols(cols: MessageTableCols) {
     ...(cols.retentionStatus ? { retentionStatus: communicationDirectMessages.retentionStatus } : {}),
     ...(cols.deletedAt ? { deletedAt: communicationDirectMessages.deletedAt } : {}),
     ...(cols.deletedByUid ? { deletedByUid: communicationDirectMessages.deletedByUid } : {}),
+    ...(cols.editedAt ? { editedAt: communicationDirectMessages.editedAt } : {}),
     ...(cols.updatedAt ? { updatedAt: communicationDirectMessages.updatedAt } : {}),
     ...(cols.attachmentType ? { attachmentType: communicationDirectMessages.attachmentType } : {}),
     ...(cols.imageStoragePath ? { imageStoragePath: communicationDirectMessages.imageStoragePath } : {}),
@@ -209,6 +214,7 @@ function groupMessageSelectCols(cols: MessageTableCols) {
     ...(cols.retentionStatus ? { retentionStatus: communicationMessages.retentionStatus } : {}),
     ...(cols.deletedAt ? { deletedAt: communicationMessages.deletedAt } : {}),
     ...(cols.deletedByUid ? { deletedByUid: communicationMessages.deletedByUid } : {}),
+    ...(cols.editedAt ? { editedAt: communicationMessages.editedAt } : {}),
     ...(cols.updatedAt ? { updatedAt: communicationMessages.updatedAt } : {}),
     ...(cols.attachmentType ? { attachmentType: communicationMessages.attachmentType } : {}),
     ...(cols.imageStoragePath ? { imageStoragePath: communicationMessages.imageStoragePath } : {}),
@@ -252,6 +258,7 @@ type InsertedMessageRow = {
   retentionStatus?: string | null;
   deletedAt?: Date | null;
   deletedByUid?: string | null;
+  editedAt?: Date | null;
   updatedAt?: Date;
   attachmentType?: string | null;
   imageStoragePath?: string | null;
@@ -277,6 +284,7 @@ function messageReturningSql(cols: MessageTableCols, parentAliasSql: string): SQ
   if (cols.retentionStatus) parts.push(sql.raw('retention_status AS "retentionStatus"'));
   if (cols.deletedAt) parts.push(sql.raw('deleted_at AS "deletedAt"'));
   if (cols.deletedByUid) parts.push(sql.raw('deleted_by_uid AS "deletedByUid"'));
+  if (cols.editedAt) parts.push(sql.raw('edited_at AS "editedAt"'));
   if (cols.updatedAt) parts.push(sql.raw('updated_at AS "updatedAt"'));
   if (cols.attachmentType) parts.push(sql.raw('attachment_type AS "attachmentType"'));
   if (cols.imageStoragePath) parts.push(sql.raw('image_storage_path AS "imageStoragePath"'));
@@ -815,6 +823,40 @@ router.put('/direct/:id/messages/:messageId/actions', requirePermission('communi
   if (!message) return res.status(404).json({ error: 'Mensagem não encontrada.' });
   await writeMessageUserAction('direct', conversationId, messageId, req.user!.userId, action, enabled);
   return res.json(await readMessageUserActions('direct', conversationId, req.user!.userId));
+}));
+
+router.put('/direct/:id/messages/:messageId', requirePermission('communications:write'), allowBodyFields('body'), asyncHandler(async (req, res) => {
+  const conversationId = Number(req.params.id), messageId = Number(req.params.messageId);
+  const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
+  if (!Number.isSafeInteger(conversationId) || conversationId < 1 || !Number.isSafeInteger(messageId) || messageId < 1 || !body || body.length > 4000) return res.status(400).json({ error: 'O texto deve ter entre 1 e 4.000 caracteres.' });
+  const support = await getCommunicationSchemaSupport();
+  const cols = support.directMessages;
+  if (!await isDirectMember(conversationId, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  if (!cols.editedAt) return res.status(503).json({ error: 'Edição de mensagens ainda não foi habilitada no banco. Aplique a migração da Central de Comunicação.' });
+  const [message] = await db.select({
+    id: communicationDirectMessages.id,
+    authorUid: communicationDirectMessages.authorUid,
+    body: communicationDirectMessages.body,
+    createdAt: communicationDirectMessages.createdAt,
+    ...(cols.deletedAt ? { deletedAt: communicationDirectMessages.deletedAt } : {}),
+    ...(cols.audioStoragePath ? { audioStoragePath: communicationDirectMessages.audioStoragePath } : {}),
+    ...(cols.imageStoragePath ? { imageStoragePath: communicationDirectMessages.imageStoragePath } : {}),
+    ...(cols.attachmentType ? { attachmentType: communicationDirectMessages.attachmentType } : {}),
+  }).from(communicationDirectMessages).where(and(eq(communicationDirectMessages.id, messageId), eq(communicationDirectMessages.conversationId, conversationId))).limit(1);
+  if (!message || message.authorUid !== req.user!.uid || ('deletedAt' in message && message.deletedAt)) return res.status(404).json({ error: 'Mensagem não encontrada ou sem permissão para editá-la.' });
+  if (Date.now() - message.createdAt.getTime() > MESSAGE_EDIT_WINDOW_MS) return res.status(403).json({ error: 'O prazo de 15 minutos para editar esta mensagem terminou.' });
+  if (('audioStoragePath' in message && message.audioStoragePath) || ('imageStoragePath' in message && message.imageStoragePath) || ('attachmentType' in message && message.attachmentType)) return res.status(400).json({ error: 'Por enquanto, só é possível editar mensagens de texto.' });
+  if (body === message.body) return res.json(publicMessage(message));
+  const editedAt = new Date();
+  const [updated] = await db.update(communicationDirectMessages).set({
+    body,
+    editedAt,
+    ...(cols.updatedAt ? { updatedAt: editedAt } : {}),
+  }).where(and(eq(communicationDirectMessages.id, messageId), eq(communicationDirectMessages.conversationId, conversationId), eq(communicationDirectMessages.authorUid, req.user!.uid), gt(communicationDirectMessages.createdAt, new Date(Date.now() - MESSAGE_EDIT_WINDOW_MS)), ...(cols.deletedAt ? [isNull(communicationDirectMessages.deletedAt)] : [])))
+    .returning(directMessageSelectCols(cols));
+  if (!updated) return res.status(409).json({ error: 'A mensagem mudou ou não pode mais ser editada.' });
+  await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'UPDATE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_DIRECT_MESSAGE_EDIT', conversationId, bodyLength: body.length } }, req);
+  return res.json(publicMessage(updated));
 }));
 
 router.put('/direct/:id/messages/:messageId/reactions', requirePermission('communications:write'), allowBodyFields('emoji'), asyncHandler(async (req, res) => {
@@ -1391,6 +1433,41 @@ router.put('/groups/:id/messages/:messageId/actions', requirePermission('communi
   if (!message) return res.status(404).json({ error: 'Mensagem não encontrada.' });
   await writeMessageUserAction('group', groupId, messageId, req.user!.userId, action, enabled);
   return res.json(await readMessageUserActions('group', groupId, req.user!.userId));
+}));
+
+router.put('/groups/:id/messages/:messageId', requirePermission('communications:write'), allowBodyFields('body'), asyncHandler(async (req, res) => {
+  const groupId = Number(req.params.id), messageId = Number(req.params.messageId);
+  const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
+  if (!Number.isSafeInteger(groupId) || groupId < 1 || !Number.isSafeInteger(messageId) || messageId < 1 || !body || body.length > 4000) return res.status(400).json({ error: 'O texto deve ter entre 1 e 4.000 caracteres.' });
+  const support = await getCommunicationSchemaSupport();
+  const cols = support.groupMessages;
+  if (!await isGroupMember(groupId, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
+  if (!cols.editedAt) return res.status(503).json({ error: 'Edição de mensagens ainda não foi habilitada no banco. Aplique a migração da Central de Comunicação.' });
+  const [message] = await db.select({
+    id: communicationMessages.id,
+    authorUid: communicationMessages.authorUid,
+    body: communicationMessages.body,
+    createdAt: communicationMessages.createdAt,
+    ...(cols.editedAt ? { editedAt: communicationMessages.editedAt } : {}),
+    ...(cols.deletedAt ? { deletedAt: communicationMessages.deletedAt } : {}),
+    ...(cols.audioStoragePath ? { audioStoragePath: communicationMessages.audioStoragePath } : {}),
+    ...(cols.imageStoragePath ? { imageStoragePath: communicationMessages.imageStoragePath } : {}),
+    ...(cols.attachmentType ? { attachmentType: communicationMessages.attachmentType } : {}),
+  }).from(communicationMessages).where(and(eq(communicationMessages.id, messageId), eq(communicationMessages.groupId, groupId))).limit(1);
+  if (!message || message.authorUid !== req.user!.uid || ('deletedAt' in message && message.deletedAt)) return res.status(404).json({ error: 'Mensagem não encontrada ou sem permissão para editá-la.' });
+  if (Date.now() - message.createdAt.getTime() > MESSAGE_EDIT_WINDOW_MS) return res.status(403).json({ error: 'O prazo de 15 minutos para editar esta mensagem terminou.' });
+  if (('audioStoragePath' in message && message.audioStoragePath) || ('imageStoragePath' in message && message.imageStoragePath) || ('attachmentType' in message && message.attachmentType)) return res.status(400).json({ error: 'Por enquanto, só é possível editar mensagens de texto.' });
+  if (body === message.body) return res.json(publicMessage(message));
+  const editedAt = new Date();
+  const [updated] = await db.update(communicationMessages).set({
+    body,
+    editedAt,
+    ...(cols.updatedAt ? { updatedAt: editedAt } : {}),
+  }).where(and(eq(communicationMessages.id, messageId), eq(communicationMessages.groupId, groupId), eq(communicationMessages.authorUid, req.user!.uid), gt(communicationMessages.createdAt, new Date(Date.now() - MESSAGE_EDIT_WINDOW_MS)), ...(cols.deletedAt ? [isNull(communicationMessages.deletedAt)] : [])))
+    .returning(groupMessageSelectCols(cols));
+  if (!updated) return res.status(409).json({ error: 'A mensagem mudou ou não pode mais ser editada.' });
+  await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'UPDATE', entity: 'SYSTEM', entityId: String(messageId), details: { type: 'COMMUNICATION_GROUP_MESSAGE_EDIT', groupId, bodyLength: body.length } }, req);
+  return res.json(publicMessage(updated));
 }));
 
 router.put('/groups/:id/messages/:messageId/reactions', requirePermission('communications:write'), allowBodyFields('emoji'), asyncHandler(async (req, res) => {

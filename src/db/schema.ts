@@ -549,6 +549,7 @@ export const communicationMessages = pgTable("communication_messages", {
   drawingData: jsonb("drawing_data").$type<Record<string, unknown> | null>(),
   deletedAt: timestamp("deleted_at"),
   deletedByUid: text("deleted_by_uid"),
+  editedAt: timestamp("edited_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [index("communication_messages_group_idx").on(table.groupId, table.createdAt)]);
@@ -591,6 +592,7 @@ export const communicationDirectMessages = pgTable("communication_direct_message
   drawingData: jsonb("drawing_data").$type<Record<string, unknown> | null>(),
   deletedAt: timestamp("deleted_at"),
   deletedByUid: text("deleted_by_uid"),
+  editedAt: timestamp("edited_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [index("communication_direct_messages_conversation_idx").on(table.conversationId, table.createdAt)]);
