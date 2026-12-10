@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Check, CheckCheck, ChevronDown, Copy, Forward, Home, Image as ImageIcon, ImagePlus, Info, MessageCircle, MessageSquarePlus, Mic, MoreVertical, Pencil, Pin, Plus, Reply, Search, Smile, Sparkles, Star, Trash2, UserRound, Users, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, CheckCheck, ChevronDown, Copy, Download, FileText, Forward, Home, Image as ImageIcon, ImagePlus, Info, MessageCircle, MessageSquarePlus, Mic, MoreVertical, Paperclip, Pencil, Pin, Plus, Reply, Search, Smile, Sparkles, Star, Trash2, UserRound, Users, X } from 'lucide-react';
 import { api, type AuthUser, type DrawingOverlayData, type FeedbackCategory, type StorageStatusSummary } from '../../api.ts';
 import { UserAccountMenu } from '../../components/UserAccountMenu.tsx';
 import { AudioRecorderButton } from '../../components/AudioRecorderButton.tsx';
@@ -38,11 +38,11 @@ import {
   subscribeBrowserPush,
 } from '../notifications/push-client.ts';
 
-type LastMessageSummary = Pick<Message, 'id' | 'body' | 'authorUid' | 'authorName' | 'createdAt' | 'deletedAt' | 'hasImage' | 'hasAudio' | 'attachmentType'>;
+type LastMessageSummary = Pick<Message, 'id' | 'body' | 'authorUid' | 'authorName' | 'createdAt' | 'deletedAt' | 'hasImage' | 'hasAudio' | 'hasFile' | 'attachmentType'>;
 type Group = { id: number; name: string; sector: string; createdAt: string; unreadCount: number; canDelete?: boolean; lastMessage: LastMessageSummary | null };
 type MessageReaction = { emoji: string; count: number; reactedByMe: boolean };
 type MessageReader = { userId: number; name: string; department: string | null; avatarUrl?: string | null; readAt: string };
-type Message = { id: number; body: string; authorUid: string; authorName: string; createdAt: string; editedAt?: string | null; replyToMessageId?: number | null; hasAudio?: boolean; audioDurationMs?: number | null; audioPreviewUrl?: string; transcriptionText?: string | null; retentionStatus?: string | null; hasImage?: boolean; attachmentType?: string | null; imageMimeType?: string | null; imageSizeBytes?: number | null; drawingData?: DrawingOverlayData | null; imagePreviewUrl?: string; deletedAt?: string | null; reactions?: MessageReaction[]; readByCount?: number; recipientCount?: number; readBy?: MessageReader[] };
+type Message = { id: number; body: string; authorUid: string; authorName: string; createdAt: string; editedAt?: string | null; replyToMessageId?: number | null; hasAudio?: boolean; audioDurationMs?: number | null; audioPreviewUrl?: string; transcriptionText?: string | null; retentionStatus?: string | null; hasImage?: boolean; hasFile?: boolean; attachmentType?: string | null; attachmentFileName?: string | null; imageMimeType?: string | null; imageSizeBytes?: number | null; drawingData?: DrawingOverlayData | null; imagePreviewUrl?: string; deletedAt?: string | null; reactions?: MessageReaction[]; readByCount?: number; recipientCount?: number; readBy?: MessageReader[] };
 type DirectoryUser = { id: number; name: string; department: string | null; role?: string; avatarUrl?: string | null };
 type DirectConversation = {
   conversationId: number;
@@ -1436,6 +1436,41 @@ export const CommunicationsView: React.FC<{
     }
   };
 
+  const sendPreparedAttachments = async (files: File[]) => {
+    if (!files.length) return;
+    if (files.some(file => file.size > 10 * 1024 * 1024)) { setError(translateText('O arquivo excede o limite máximo de 10 MB.')); return; }
+    setError('');
+    setSendingMessage(true);
+    try {
+      const uploaded: Message[] = [];
+      const upload = async (file: File, directId: number | null, groupId: number | null): Promise<Message> => {
+        if (localPreview) return { id: Date.now() + uploaded.length, body: file.name, attachmentFileName: file.name, attachmentType: 'FILE', hasFile: true, authorUid: currentUser?.uid || 'dev-preview-admin', authorName: currentUser?.name || 'Administrador local', createdAt: new Date().toISOString(), imageSizeBytes: file.size };
+        if (groupId !== null) return api.sendCommunicationGroupAttachment(groupId, file);
+        if (directId !== null) return api.sendCommunicationDirectAttachment(directId, file);
+        throw new Error('Selecione uma conversa antes de anexar o arquivo.');
+      };
+      let groupId = selectedGroupId, directId = selectedDirectId;
+      if (groupId === null && directId === null && draftRecipient && !localPreview) {
+        const started = await api.startCommunicationDirectConversation(draftRecipient.id);
+        directId = started.conversationId;
+        setSelectedDirectId(directId);
+        setDraftRecipient(null);
+        loadedConversationRef.current = `direct:${directId}`;
+      }
+      for (const file of files) uploaded.push(await upload(file, directId, groupId));
+      const nextMessages = mergeMessages(messagesRef.current, uploaded);
+      setMessages(nextMessages);
+      messagesRef.current = nextMessages;
+      const activeKey = groupId !== null ? `group:${groupId}` : directId !== null ? `direct:${directId}` : null;
+      if (activeKey) saveMessagesToCache(activeKey, nextMessages, hasOlderMessagesRef.current);
+      if (groupId !== null) { setGroups(previous => previous.map(group => group.id === groupId ? { ...group, lastMessage: uploaded[uploaded.length - 1] } : group)); if (!localPreview) await loadGroups(); }
+      else if (directId !== null) { setDirects(previous => previous.map(conversation => conversation.conversationId === directId ? { ...conversation, lastMessage: uploaded[uploaded.length - 1] } : conversation)); if (!localPreview) await loadDirects(); }
+    } catch (e: any) {
+      if (e?.status === 507 || e?.code === 'STORAGE_DEGRADED_MODE') { void api.getStorageStatus().then(setStorageStatus).catch(() => undefined); }
+      setError(e?.message || translateText('Não foi possível enviar o arquivo.'));
+    } finally { setSendingMessage(false); }
+  };
+
   const startConversation = (user: DirectoryUser) => {
     const existing = directs.find(conversation => conversation.userId === user.id);
     const existingId = existing ? (existing.conversationId || (existing as any).id) : null;
@@ -2061,7 +2096,7 @@ export const CommunicationsView: React.FC<{
               />
             )}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} groupId={selectedGroupId} conversationKey={`group:${selectedGroupId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'group', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onEdit={openMessageEditor} onToggleReaction={toggleMessageReaction}/></div>}</div>
-            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
+            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
             <PreSendImageModal
               contained
               open={Boolean(pendingImageFiles?.length)}
@@ -2092,7 +2127,7 @@ export const CommunicationsView: React.FC<{
               />
             )}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} directId={selectedDirectId} conversationKey={`direct:${selectedDirectId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'direct', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onEdit={openMessageEditor} onToggleReaction={toggleMessageReaction}/></div>}</div>
-            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
+            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
             <PreSendImageModal
               contained
               open={Boolean(pendingImageFiles?.length)}
@@ -2516,7 +2551,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
                 {translateText('Mídia expirada após retenção (metadados preservados)')}
               </p>
             )}
-            {message.audioPreviewUrl ? <audio controls preload="metadata" src={message.audioPreviewUrl} className="w-[min(280px,68vw)] max-w-full"/> : message.hasAudio && message.retentionStatus === 'DELETED' ? <p className="rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] text-slate-500">{translateText('Áudio removido após 90 dias (transcrição preservada)')}</p> : message.hasAudio && groupId !== undefined && groupId !== null ? <PrivateAudioPlayer message={message} load={() => api.getCommunicationGroupAudio(groupId, message.id)}/> : message.hasAudio && directId !== undefined && directId !== null ? <PrivateAudioPlayer message={message} load={() => api.getCommunicationDirectAudio(directId, message.id)}/> : (message.hasImage && (message.body === 'Imagem anexada' || message.body === 'Print anexado') && !message.deletedAt) ? null : <p className={`whitespace-pre-wrap break-words text-sm ${message.deletedAt ? 'italic text-slate-500' : 'text-[#263548]'}`}>{message.body}</p>}
+            {message.audioPreviewUrl ? <audio controls preload="metadata" src={message.audioPreviewUrl} className="w-[min(280px,68vw)] max-w-full"/> : message.hasAudio && message.retentionStatus === 'DELETED' ? <p className="rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] text-slate-500">{translateText('Áudio removido após 90 dias (transcrição preservada)')}</p> : message.hasAudio && groupId !== undefined && groupId !== null ? <PrivateAudioPlayer message={message} load={() => api.getCommunicationGroupAudio(groupId, message.id)}/> : message.hasAudio && directId !== undefined && directId !== null ? <PrivateAudioPlayer message={message} load={() => api.getCommunicationDirectAudio(directId, message.id)}/> : message.hasFile && message.retentionStatus === 'DELETED' ? <p className="rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] text-slate-500">{translateText('Arquivo removido após retenção.')}</p> : message.hasFile && groupId !== undefined && groupId !== null ? <PrivateAttachmentButton fileName={message.attachmentFileName || message.body} load={() => api.getCommunicationGroupAttachment(groupId, message.id)}/> : message.hasFile && directId !== undefined && directId !== null ? <PrivateAttachmentButton fileName={message.attachmentFileName || message.body} load={() => api.getCommunicationDirectAttachment(directId, message.id)}/> : (message.hasImage && (message.body === 'Imagem anexada' || message.body === 'Print anexado') && !message.deletedAt) ? null : <p className={`whitespace-pre-wrap break-words text-sm ${message.deletedAt ? 'italic text-slate-500' : 'text-[#263548]'}`}>{message.body}</p>}
             {message.hasAudio && <p className="mt-1 text-[10px] text-slate-500">{translateText('Áudio')} · {Math.max(1, Math.round((message.audioDurationMs || 0) / 1000))}s</p>}
             {message.transcriptionText && !message.deletedAt && (
               <p className="mt-1.5 break-words rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs leading-relaxed text-[#263548]">
@@ -2660,8 +2695,9 @@ const ConversationLastMessagePreview: React.FC<{
   );
 };
 
-const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void; send: () => void; sending: boolean; mediaDisabled?: boolean; degradedNotice?: string | null; onSendAudio: (audio: Blob, durationMs: number) => Promise<void>; onSelectImages: (files: File[]) => void; replyingTo: Message | null; cancelReply: () => void }> = ({ body, setBody, send, sending, mediaDisabled = false, degradedNotice = null, onSendAudio, onSelectImages, replyingTo, cancelReply }) => {
+const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void; send: () => void; sending: boolean; mediaDisabled?: boolean; degradedNotice?: string | null; onSendAudio: (audio: Blob, durationMs: number) => Promise<void>; onSelectImages: (files: File[]) => void; onSelectFiles: (files: File[]) => void; replyingTo: Message | null; cancelReply: () => void }> = ({ body, setBody, send, sending, mediaDisabled = false, degradedNotice = null, onSendAudio, onSelectImages, onSelectFiles, replyingTo, cancelReply }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useAutoResizeTextarea(textareaRef, body, 168);
   return <form data-chat-composer onSubmit={event => { event.preventDefault(); void send(); }} className="relative z-10 flex shrink-0 flex-col gap-2 border-t border-[#DCE3EB] bg-[#F1F4F7] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-4">
@@ -2681,6 +2717,8 @@ const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void
         if (picked.length) onSelectImages(picked);
       }}
     />
+    <input ref={attachmentInputRef} type="file" accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt" multiple className="hidden" onChange={event => { const picked = Array.from(event.target.files || []); event.target.value = ''; if (picked.length) onSelectFiles(picked); }}/>
+    <button type="button" disabled={sending || mediaDisabled} onClick={() => attachmentInputRef.current?.click()} title={translateText('Anexar arquivo (PDF, Office, CSV ou TXT; até 10 MB)')} aria-label={translateText('Anexar arquivo')} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-[#F1F4F7] hover:text-[#263548] disabled:opacity-40"><Paperclip size={18}/></button>
     <button
       type="button"
       disabled={sending || mediaDisabled}
@@ -2723,6 +2761,26 @@ const PrivateAudioPlayer: React.FC<{ message: Message; load: () => Promise<strin
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   const fetchAudio = async () => { setLoading(true); setFailed(false); try { setUrl(await load()); } catch { setFailed(true); } finally { setLoading(false); } };
   return url ? <audio controls preload="none" src={url} className="w-[min(280px,68vw)] max-w-full"/> : <button type="button" disabled={loading} onClick={() => void fetchAudio()} className="rounded-lg border border-[#DCE3EB] bg-white px-3 py-2 text-xs font-semibold text-[#263548] disabled:opacity-50">{translateText(loading ? 'Carregando áudio…' : failed ? 'Tentar carregar áudio' : 'Carregar áudio para reproduzir')}</button>;
+};
+
+const PrivateAttachmentButton: React.FC<{ fileName: string; load: () => Promise<string> }> = ({ fileName, load }) => {
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const download = async () => {
+    setLoading(true); setFailed(false);
+    try {
+      const url = await load();
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch { setFailed(true); }
+    finally { setLoading(false); }
+  };
+  return <button type="button" disabled={loading} onClick={() => void download()} className="flex max-w-full items-center gap-2 rounded-xl border border-[#DCE3EB] bg-white px-3 py-2 text-left text-sm text-[#263548] hover:bg-[#F8FAFC] disabled:opacity-50"><FileText size={18} className="shrink-0 text-[#916B19]"/><span className="min-w-0 flex-1 truncate">{fileName}</span><span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold">{loading ? translateText('Carregando…') : <><Download size={14}/>{translateText(failed ? 'Tentar novamente' : 'Baixar')}</>}</span></button>;
 };
 
 const roleLabel = (role?: string) => ({ ADMIN: 'Administrador', SUPERVISOR: 'Supervisor', OPERATOR: 'Operador', AUDITOR: 'Auditor' }[role || ''] || 'Usuário do sistema');

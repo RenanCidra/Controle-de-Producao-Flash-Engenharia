@@ -7,6 +7,14 @@ export const languageNames: Record<AppLanguage, string> = {
 };
 
 const en: Record<string, string> = {
+	"Anexar arquivo": "Attach file",
+	"Anexar arquivo (PDF, Office, CSV ou TXT; até 10 MB)": "Attach file (PDF, Office, CSV or TXT; up to 10 MB)",
+	"O arquivo excede o limite máximo de 10 MB.": "The file exceeds the 10 MB limit.",
+	"Não foi possível enviar o arquivo.": "Could not send the file.",
+	"Arquivo removido após retenção.": "File removed after retention.",
+	"Carregando…": "Loading…",
+	"Baixar": "Download",
+	"Tentar novamente": "Try again",
 	"Clientes divergentes no espelho": "Conflicting customers in the mirror",
 	"Painel Geral": "Dashboard",
 	"Rastreabilidade PV ↔ OP": "SO ↔ WO Traceability",
@@ -558,6 +566,14 @@ const en: Record<string, string> = {
 	"Sucesso": "Success"
 };
 const es: Record<string, string> = {
+	"Anexar arquivo": "Adjuntar archivo",
+	"Anexar arquivo (PDF, Office, CSV ou TXT; até 10 MB)": "Adjuntar archivo (PDF, Office, CSV o TXT; hasta 10 MB)",
+	"O arquivo excede o limite máximo de 10 MB.": "El archivo supera el límite de 10 MB.",
+	"Não foi possível enviar o arquivo.": "No se pudo enviar el archivo.",
+	"Arquivo removido após retenção.": "Archivo eliminado después del período de retención.",
+	"Carregando…": "Cargando…",
+	"Baixar": "Descargar",
+	"Tentar novamente": "Intentar de nuevo",
 	"Clientes divergentes no espelho": "Clientes diferentes en el espejo",
 	"Painel Geral": "Panel General",
 	"Rastreabilidade PV ↔ OP": "Trazabilidad PV ↔ OP",

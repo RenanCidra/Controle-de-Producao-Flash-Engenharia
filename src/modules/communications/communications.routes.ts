@@ -24,6 +24,7 @@ const router = Router();
 router.use(requirePermission('communications:read'));
 const MESSAGE_PAGE_SIZE = 30;
 const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 const MAX_AUDIO_DURATION_MS = 120_000;
 const AUDIO_MIME_TYPES = new Set(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg']);
@@ -66,6 +67,7 @@ type MessageTableCols = {
   editedAt: boolean;
   updatedAt: boolean;
   attachmentType: boolean;
+  attachmentFileName: boolean;
   imageStoragePath: boolean;
   imageMimeType: boolean;
   imageSizeBytes: boolean;
@@ -99,6 +101,7 @@ function buildMessageTableCols(cols: Set<string>): MessageTableCols {
     editedAt: cols.has('edited_at'),
     updatedAt: cols.has('updated_at'),
     attachmentType: cols.has('attachment_type'),
+    attachmentFileName: cols.has('attachment_filename'),
     imageStoragePath: cols.has('image_storage_path'),
     imageMimeType: cols.has('image_mime_type'),
     imageSizeBytes: cols.has('image_size_bytes'),
@@ -191,6 +194,7 @@ function directMessageSelectCols(cols: MessageTableCols) {
     ...(cols.editedAt ? { editedAt: communicationDirectMessages.editedAt } : {}),
     ...(cols.updatedAt ? { updatedAt: communicationDirectMessages.updatedAt } : {}),
     ...(cols.attachmentType ? { attachmentType: communicationDirectMessages.attachmentType } : {}),
+    ...(cols.attachmentFileName ? { attachmentFileName: communicationDirectMessages.attachmentFileName } : {}),
     ...(cols.imageStoragePath ? { imageStoragePath: communicationDirectMessages.imageStoragePath } : {}),
     ...(cols.imageMimeType ? { imageMimeType: communicationDirectMessages.imageMimeType } : {}),
     ...(cols.imageSizeBytes ? { imageSizeBytes: communicationDirectMessages.imageSizeBytes } : {}),
@@ -217,6 +221,7 @@ function groupMessageSelectCols(cols: MessageTableCols) {
     ...(cols.editedAt ? { editedAt: communicationMessages.editedAt } : {}),
     ...(cols.updatedAt ? { updatedAt: communicationMessages.updatedAt } : {}),
     ...(cols.attachmentType ? { attachmentType: communicationMessages.attachmentType } : {}),
+    ...(cols.attachmentFileName ? { attachmentFileName: communicationMessages.attachmentFileName } : {}),
     ...(cols.imageStoragePath ? { imageStoragePath: communicationMessages.imageStoragePath } : {}),
     ...(cols.imageMimeType ? { imageMimeType: communicationMessages.imageMimeType } : {}),
     ...(cols.imageSizeBytes ? { imageSizeBytes: communicationMessages.imageSizeBytes } : {}),
@@ -237,6 +242,7 @@ type MessageInsertFields = {
   transcriptionText?: string | null;
   retentionStatus?: string;
   attachmentType?: string;
+  attachmentFileName?: string;
   imageStoragePath?: string;
   imageMimeType?: string;
   imageSizeBytes?: number;
@@ -261,6 +267,7 @@ type InsertedMessageRow = {
   editedAt?: Date | null;
   updatedAt?: Date;
   attachmentType?: string | null;
+  attachmentFileName?: string | null;
   imageStoragePath?: string | null;
   imageMimeType?: string | null;
   imageSizeBytes?: number | null;
@@ -287,6 +294,7 @@ function messageReturningSql(cols: MessageTableCols, parentAliasSql: string): SQ
   if (cols.editedAt) parts.push(sql.raw('edited_at AS "editedAt"'));
   if (cols.updatedAt) parts.push(sql.raw('updated_at AS "updatedAt"'));
   if (cols.attachmentType) parts.push(sql.raw('attachment_type AS "attachmentType"'));
+  if (cols.attachmentFileName) parts.push(sql.raw('attachment_filename AS "attachmentFileName"'));
   if (cols.imageStoragePath) parts.push(sql.raw('image_storage_path AS "imageStoragePath"'));
   if (cols.imageMimeType) parts.push(sql.raw('image_mime_type AS "imageMimeType"'));
   if (cols.imageSizeBytes) parts.push(sql.raw('image_size_bytes AS "imageSizeBytes"'));
@@ -343,6 +351,10 @@ async function insertMessageRow(
     columnNames.push(sql.raw('attachment_type'));
     columnValues.push(sql`${fields.attachmentType}`);
   }
+  if (cols.attachmentFileName && fields.attachmentFileName !== undefined) {
+    columnNames.push(sql.raw('attachment_filename'));
+    columnValues.push(sql`${fields.attachmentFileName}`);
+  }
   if (cols.imageStoragePath && fields.imageStoragePath !== undefined) {
     columnNames.push(sql.raw('image_storage_path'));
     columnValues.push(sql`${fields.imageStoragePath}`);
@@ -393,6 +405,7 @@ function publicMessage<T extends {
   attachmentType?: string | null;
   imageMimeType?: string | null;
   imageSizeBytes?: number | null;
+  attachmentFileName?: string | null;
   drawingData?: Record<string, unknown> | null;
 }>(message: T) {
   const { audioStoragePath, imageStoragePath, ...visibleMessage } = message;
@@ -400,7 +413,8 @@ function publicMessage<T extends {
   return {
     ...visibleMessage,
     hasAudio: Boolean(audioStoragePath) && !expired,
-    hasImage: Boolean(imageStoragePath) && !expired,
+    hasImage: Boolean(imageStoragePath) && visibleMessage.attachmentType !== 'FILE' && !expired,
+    hasFile: visibleMessage.attachmentType === 'FILE' && Boolean(imageStoragePath) && !expired,
     transcriptionText: visibleMessage.transcriptionText ?? null,
     retentionStatus: visibleMessage.retentionStatus ?? 'HOT',
     attachmentType: visibleMessage.attachmentType ?? (imageStoragePath ? 'IMAGE' : null),
@@ -408,6 +422,39 @@ function publicMessage<T extends {
     imageSizeBytes: visibleMessage.imageSizeBytes ?? null,
     drawingData: visibleMessage.drawingData ?? null,
   };
+}
+
+const ATTACHMENT_TYPES: Record<string, { mimeType: string; extension: string }> = {
+  '.pdf': { mimeType: 'application/pdf', extension: 'pdf' },
+  '.txt': { mimeType: 'text/plain', extension: 'txt' },
+  '.csv': { mimeType: 'text/csv', extension: 'csv' },
+  '.docx': { mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', extension: 'docx' },
+  '.xlsx': { mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', extension: 'xlsx' },
+  '.pptx': { mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', extension: 'pptx' },
+};
+
+function validateCommunicationAttachment(buffer: Buffer, filename: string, declaredMimeType: string) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 1 || buffer.length > MAX_ATTACHMENT_BYTES) throw new MediaValidationError('O arquivo deve ter entre 1 byte e 10 MB.');
+  const extension = filename.slice(filename.lastIndexOf('.')).toLowerCase();
+  const detected = ATTACHMENT_TYPES[extension];
+  if (!detected) throw new MediaValidationError('Formato não permitido. Envie PDF, DOCX, XLSX, PPTX, CSV ou TXT.');
+  const normalizedMime = declaredMimeType.split(';', 1)[0].trim().toLowerCase();
+  if (normalizedMime && normalizedMime !== 'application/octet-stream' && normalizedMime !== detected.mimeType && !(extension === '.csv' && normalizedMime === 'application/vnd.ms-excel')) {
+    throw new MediaValidationError('O tipo informado não corresponde à extensão do arquivo.');
+  }
+  if (extension === '.pdf' && buffer.subarray(0, 5).toString('ascii') !== '%PDF-') throw new MediaValidationError('O conteúdo não corresponde a um PDF válido.');
+  if (['.docx', '.xlsx', '.pptx'].includes(extension) && buffer.subarray(0, 2).toString('ascii') !== 'PK') throw new MediaValidationError('O conteúdo do documento não corresponde ao formato Office informado.');
+  if (['.txt', '.csv'].includes(extension)) {
+    const sample = buffer.subarray(0, Math.min(buffer.length, 65536));
+    if (sample.includes(0)) throw new MediaValidationError('O arquivo de texto contém dados binários.');
+    new TextDecoder('utf-8', { fatal: true }).decode(sample);
+  }
+  return detected;
+}
+
+function cleanAttachmentFilename(filename: string) {
+  const leaf = filename.replace(/\\/g, '/').split('/').pop() || 'arquivo';
+  return leaf.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 180) || 'arquivo';
 }
 
 function publicLastMessage<T extends {
@@ -424,7 +471,8 @@ function publicLastMessage<T extends {
   const { imageStoragePath, audioStoragePath, ...rest } = message;
   return {
     ...rest,
-    hasImage: Boolean(imageStoragePath),
+    hasImage: Boolean(imageStoragePath) && rest.attachmentType !== 'FILE',
+    hasFile: Boolean(imageStoragePath) && rest.attachmentType === 'FILE',
     hasAudio: Boolean(audioStoragePath),
     attachmentType: rest.attachmentType ?? (imageStoragePath ? 'IMAGE' : null),
   };
@@ -926,6 +974,7 @@ router.delete('/direct/:id/messages/:messageId', requirePermission('communicatio
       ...(cols.imageStoragePath ? { imageStoragePath: null } : {}),
       ...(cols.imageMimeType ? { imageMimeType: null } : {}),
       ...(cols.imageSizeBytes ? { imageSizeBytes: null } : {}),
+      ...(cols.attachmentFileName ? { attachmentFileName: null } : {}),
       ...(cols.drawingData ? { drawingData: null } : {}),
       ...(cols.updatedAt ? { updatedAt: deletedAt } : {}),
     })
@@ -966,10 +1015,22 @@ router.get('/direct/:id/messages/:messageId/image', asyncHandler(async (req, res
   const [message] = await db.select({
     path: communicationDirectMessages.imageStoragePath,
     mimeType: communicationDirectMessages.imageMimeType,
+    ...(support.directMessages.attachmentType ? { attachmentType: communicationDirectMessages.attachmentType } : {}),
     ...(support.directMessages.deletedAt ? { deletedAt: communicationDirectMessages.deletedAt } : {}),
   }).from(communicationDirectMessages).where(and(eq(communicationDirectMessages.id, messageId), eq(communicationDirectMessages.conversationId, conversationId))).limit(1);
-  if (!message?.path || !message.mimeType || ('deletedAt' in message && message.deletedAt)) return res.status(404).json({ error: 'Imagem não encontrada.' });
+  if (!message?.path || !message.mimeType || ('attachmentType' in message && message.attachmentType === 'FILE') || ('deletedAt' in message && message.deletedAt)) return res.status(404).json({ error: 'Imagem não encontrada.' });
   return streamPrivateFile(message.path, message.mimeType, `chat-direct-${messageId}`, res, (error) => sendPrivateStreamError(res, error, 'Não foi possível carregar a imagem.'));
+}));
+
+router.get('/direct/:id/messages/:messageId/attachment', asyncHandler(async (req, res) => {
+  const conversationId = Number(req.params.id), messageId = Number(req.params.messageId);
+  if (!Number.isSafeInteger(conversationId) || conversationId < 1 || !Number.isSafeInteger(messageId) || messageId < 1) return res.status(400).json({ error: 'Arquivo inválido.' });
+  const support = await getCommunicationSchemaSupport();
+  if (!await isDirectMember(conversationId, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  if (!support.directMessages.attachmentFileName || !support.directMessages.imageStoragePath || !support.directMessages.imageMimeType) return res.status(404).json({ error: 'Arquivo não encontrado.' });
+  const [file] = await db.select({ path: communicationDirectMessages.imageStoragePath, mimeType: communicationDirectMessages.imageMimeType, name: communicationDirectMessages.attachmentFileName, type: communicationDirectMessages.attachmentType, ...(support.directMessages.deletedAt ? { deletedAt: communicationDirectMessages.deletedAt } : {}) }).from(communicationDirectMessages).where(and(eq(communicationDirectMessages.id, messageId), eq(communicationDirectMessages.conversationId, conversationId))).limit(1);
+  if (!file?.path || !file.mimeType || !file.name || file.type !== 'FILE' || ('deletedAt' in file && file.deletedAt)) return res.status(404).json({ error: 'Arquivo não encontrado.' });
+  return streamPrivateFile(file.path, file.mimeType, file.name, res, (error) => sendPrivateStreamError(res, error, 'Não foi possível baixar o arquivo.'), 'attachment');
 }));
 
 router.put('/direct/:id/messages/:messageId/drawing', requirePermission('communications:write'), allowBodyFields('drawingData'), asyncHandler(async (req, res) => {
@@ -1256,6 +1317,28 @@ router.post('/direct/:id/image', requirePermission('communications:write'), requ
   }
 }));
 
+router.post('/direct/:id/attachment', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: 'application/octet-stream', limit: MAX_ATTACHMENT_BYTES }), asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Conversa inválida.' });
+  const cols = (await getCommunicationSchemaSupport()).directMessages;
+  if (!cols.attachmentFileName || !cols.imageStoragePath || !cols.imageMimeType || !cols.attachmentType) return res.status(503).json({ error: 'Anexos ainda não foram habilitados no banco. Aplique a migração da Central de Comunicação.' });
+  if (!await isDirectMember(id, req.user!.userId)) return res.status(404).json({ error: 'Conversa não encontrada.' });
+  if (!Buffer.isBuffer(req.body)) return res.status(415).json({ error: 'Envie PDF, DOCX, XLSX, PPTX, CSV ou TXT de até 10 MB.' });
+  const name = cleanAttachmentFilename(typeof req.query.filename === 'string' ? req.query.filename : 'arquivo');
+  let detected;
+  try { detected = validateCommunicationAttachment(req.body, name, req.get('content-type') || ''); }
+  catch (error) { return res.status(400).json({ error: error instanceof MediaValidationError ? error.message : 'Arquivo inválido.' }); }
+  const path = await savePrivateFile(`communications/direct/${id}/${randomUUID()}.${detected.extension}`, req.body, detected.mimeType, 'hot');
+  try {
+    const message = await insertMessageRow(db, 'communication_direct_messages', 'conversation_id', 'conversation_id AS "conversationId"', id, cols, {
+      body: name, authorUid: req.user!.uid, authorName: req.user!.name, attachmentType: 'FILE', attachmentFileName: name,
+      imageStoragePath: path, imageMimeType: detected.mimeType, imageSizeBytes: req.body.length, retentionStatus: 'HOT',
+    });
+    await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'CREATE', entity: 'SYSTEM', entityId: String(message.id), details: { type: 'COMMUNICATION_DIRECT_FILE', conversationId: id, sizeBytes: req.body.length, extension: detected.extension } }, req);
+    return res.status(201).json(publicMessage(message));
+  } catch (error) { await deletePrivateFile(path).catch(() => undefined); throw error; }
+}));
+
 router.get('/groups', asyncHandler(async (req, res) => {
   const support = await getCommunicationSchemaSupport();
   const payload = await withDbRetry(async () => {
@@ -1537,6 +1620,7 @@ router.delete('/groups/:id/messages/:messageId', requirePermission('communicatio
       ...(cols.imageStoragePath ? { imageStoragePath: null } : {}),
       ...(cols.imageMimeType ? { imageMimeType: null } : {}),
       ...(cols.imageSizeBytes ? { imageSizeBytes: null } : {}),
+      ...(cols.attachmentFileName ? { attachmentFileName: null } : {}),
       ...(cols.drawingData ? { drawingData: null } : {}),
       ...(cols.updatedAt ? { updatedAt: deletedAt } : {}),
     })
@@ -1577,10 +1661,22 @@ router.get('/groups/:id/messages/:messageId/image', asyncHandler(async (req, res
   const [message] = await db.select({
     path: communicationMessages.imageStoragePath,
     mimeType: communicationMessages.imageMimeType,
+    ...(support.groupMessages.attachmentType ? { attachmentType: communicationMessages.attachmentType } : {}),
     ...(support.groupMessages.deletedAt ? { deletedAt: communicationMessages.deletedAt } : {}),
   }).from(communicationMessages).where(and(eq(communicationMessages.id, messageId), eq(communicationMessages.groupId, groupId))).limit(1);
-  if (!message?.path || !message.mimeType || ('deletedAt' in message && message.deletedAt)) return res.status(404).json({ error: 'Imagem não encontrada.' });
+  if (!message?.path || !message.mimeType || ('attachmentType' in message && message.attachmentType === 'FILE') || ('deletedAt' in message && message.deletedAt)) return res.status(404).json({ error: 'Imagem não encontrada.' });
   return streamPrivateFile(message.path, message.mimeType, `chat-group-${messageId}`, res, (error) => sendPrivateStreamError(res, error, 'Não foi possível carregar a imagem.'));
+}));
+
+router.get('/groups/:id/messages/:messageId/attachment', asyncHandler(async (req, res) => {
+  const groupId = Number(req.params.id), messageId = Number(req.params.messageId);
+  if (!Number.isSafeInteger(groupId) || groupId < 1 || !Number.isSafeInteger(messageId) || messageId < 1) return res.status(400).json({ error: 'Arquivo inválido.' });
+  const support = await getCommunicationSchemaSupport();
+  if (!await isGroupMember(groupId, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
+  if (!support.groupMessages.attachmentFileName || !support.groupMessages.imageStoragePath || !support.groupMessages.imageMimeType) return res.status(404).json({ error: 'Arquivo não encontrado.' });
+  const [file] = await db.select({ path: communicationMessages.imageStoragePath, mimeType: communicationMessages.imageMimeType, name: communicationMessages.attachmentFileName, type: communicationMessages.attachmentType, ...(support.groupMessages.deletedAt ? { deletedAt: communicationMessages.deletedAt } : {}) }).from(communicationMessages).where(and(eq(communicationMessages.id, messageId), eq(communicationMessages.groupId, groupId))).limit(1);
+  if (!file?.path || !file.mimeType || !file.name || file.type !== 'FILE' || ('deletedAt' in file && file.deletedAt)) return res.status(404).json({ error: 'Arquivo não encontrado.' });
+  return streamPrivateFile(file.path, file.mimeType, file.name, res, (error) => sendPrivateStreamError(res, error, 'Não foi possível baixar o arquivo.'), 'attachment');
 }));
 
 router.put('/groups/:id/messages/:messageId/drawing', requirePermission('communications:write'), allowBodyFields('drawingData'), asyncHandler(async (req, res) => {
@@ -1817,6 +1913,28 @@ router.post('/groups/:id/image', requirePermission('communications:write'), requ
   }
 }));
 
+router.post('/groups/:id/attachment', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: 'application/octet-stream', limit: MAX_ATTACHMENT_BYTES }), asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Grupo inválido.' });
+  const cols = (await getCommunicationSchemaSupport()).groupMessages;
+  if (!cols.attachmentFileName || !cols.imageStoragePath || !cols.imageMimeType || !cols.attachmentType) return res.status(503).json({ error: 'Anexos ainda não foram habilitados no banco. Aplique a migração da Central de Comunicação.' });
+  if (!await isGroupMember(id, req.user!.userId)) return res.status(404).json({ error: 'Grupo não encontrado.' });
+  if (!Buffer.isBuffer(req.body)) return res.status(415).json({ error: 'Envie PDF, DOCX, XLSX, PPTX, CSV ou TXT de até 10 MB.' });
+  const name = cleanAttachmentFilename(typeof req.query.filename === 'string' ? req.query.filename : 'arquivo');
+  let detected;
+  try { detected = validateCommunicationAttachment(req.body, name, req.get('content-type') || ''); }
+  catch (error) { return res.status(400).json({ error: error instanceof MediaValidationError ? error.message : 'Arquivo inválido.' }); }
+  const path = await savePrivateFile(`communications/groups/${id}/${randomUUID()}.${detected.extension}`, req.body, detected.mimeType, 'hot');
+  try {
+    const message = await insertMessageRow(db, 'communication_messages', 'group_id', 'group_id AS "groupId"', id, cols, {
+      body: name, authorUid: req.user!.uid, authorName: req.user!.name, attachmentType: 'FILE', attachmentFileName: name,
+      imageStoragePath: path, imageMimeType: detected.mimeType, imageSizeBytes: req.body.length, retentionStatus: 'HOT',
+    });
+    await AuditService.record({ userId: req.user!.uid, userEmail: req.user!.loginName, action: 'CREATE', entity: 'SYSTEM', entityId: String(message.id), details: { type: 'COMMUNICATION_GROUP_FILE', groupId: id, sizeBytes: req.body.length, extension: detected.extension } }, req);
+    return res.status(201).json(publicMessage(message));
+  } catch (error) { await deletePrivateFile(path).catch(() => undefined); throw error; }
+}));
+
 router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error('Communications request failed:', error);
   if (error instanceof MediaValidationError) {
@@ -1833,7 +1951,7 @@ router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) =
     : null;
   const rawStatus = Number(errObj?.status ?? errObj?.statusCode);
   if (rawStatus === 413 || errObj?.type === 'entity.too.large') {
-    return res.status(413).json({ error: 'O arquivo excede o limite de 5 MB.' });
+    return res.status(413).json({ error: 'O arquivo excede o limite permitido: 5 MB para imagens/áudios ou 10 MB para documentos.' });
   }
   if (rawStatus === 415 || errObj?.type === 'encoding.unsupported') {
     return res.status(415).json({ error: 'Formato de mídia não suportado.' });

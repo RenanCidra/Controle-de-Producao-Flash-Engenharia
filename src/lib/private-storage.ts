@@ -672,13 +672,14 @@ export async function streamPrivateFile(
   filename: string,
   res: Response,
   onError: (error: unknown) => void,
+  disposition: 'inline' | 'attachment' = 'inline',
 ) {
   const safeFilename = sanitizeDownloadFilename(filename);
   const streamLocalFile = async (localFull: string) => {
     const info = await stat(localFull);
     res.setHeader('Content-Type', mimeType);
     res.setHeader('Content-Length', String(info.size));
-    res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const stream = createReadStream(localFull);
@@ -693,7 +694,7 @@ export async function streamPrivateFile(
       const [metadata] = await file.getMetadata();
       res.setHeader('Content-Type', mimeType || String(metadata.contentType || 'application/octet-stream'));
       if (metadata.size) res.setHeader('Content-Length', String(metadata.size));
-      res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+      res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       const stream = file.createReadStream();
@@ -713,7 +714,7 @@ export async function streamPrivateFile(
           void warmLocalCacheFromBuffer(cleanRel, media.buffer);
           res.setHeader('Content-Type', mimeType || media.mimeType);
           res.setHeader('Content-Length', String(media.buffer.length));
-          res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+          res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
           res.setHeader('Cache-Control', 'private, no-store');
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.end(media.buffer);
@@ -741,7 +742,7 @@ export async function streamPrivateFile(
     }
     res.setHeader('Content-Type', mimeType || media.mimeType);
     res.setHeader('Content-Length', String(media.buffer.length));
-    res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.end(media.buffer);

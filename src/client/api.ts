@@ -839,6 +839,8 @@ class ApiService {
   public getCommunicationDirectAudio(conversationId: number, messageId: number) { return this.getPrivateAudio(`/communications/direct/${conversationId}/messages/${messageId}/audio`); }
   public sendCommunicationDirectImage(conversationId: number, file: Blob, caption?: string) { return this.uploadPrivateImage(`/communications/direct/${conversationId}/image`, file, caption); }
   public getCommunicationDirectImage(conversationId: number, messageId: number) { return this.getPrivateBlobUrl(`/communications/direct/${conversationId}/messages/${messageId}/image`, 'Não foi possível carregar a imagem.'); }
+  public sendCommunicationDirectAttachment(conversationId: number, file: File) { return this.uploadCommunicationAttachment(`/communications/direct/${conversationId}/attachment`, file); }
+  public getCommunicationDirectAttachment(conversationId: number, messageId: number) { return this.getPrivateBlobUrl(`/communications/direct/${conversationId}/messages/${messageId}/attachment`, 'Não foi possível baixar o arquivo.'); }
   public saveCommunicationDirectDrawing(conversationId: number, messageId: number, drawingData: DrawingOverlayData) {
     return this.request<any>(`/communications/direct/${conversationId}/messages/${messageId}/drawing`, {
       method: 'PUT',
@@ -865,6 +867,8 @@ class ApiService {
   public getCommunicationGroupAudio(groupId: number, messageId: number) { return this.getPrivateAudio(`/communications/groups/${groupId}/messages/${messageId}/audio`); }
   public sendCommunicationGroupImage(groupId: number, file: Blob, caption?: string) { return this.uploadPrivateImage(`/communications/groups/${groupId}/image`, file, caption); }
   public getCommunicationGroupImage(groupId: number, messageId: number) { return this.getPrivateBlobUrl(`/communications/groups/${groupId}/messages/${messageId}/image`, 'Não foi possível carregar a imagem.'); }
+  public sendCommunicationGroupAttachment(groupId: number, file: File) { return this.uploadCommunicationAttachment(`/communications/groups/${groupId}/attachment`, file); }
+  public getCommunicationGroupAttachment(groupId: number, messageId: number) { return this.getPrivateBlobUrl(`/communications/groups/${groupId}/messages/${messageId}/attachment`, 'Não foi possível baixar o arquivo.'); }
   public saveCommunicationGroupDrawing(groupId: number, messageId: number, drawingData: DrawingOverlayData) {
     return this.request<any>(`/communications/groups/${groupId}/messages/${messageId}/drawing`, {
       method: 'PUT',
@@ -907,6 +911,23 @@ class ApiService {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(data.error || 'Não foi possível enviar a imagem.') as Error & { status?: number; code?: string };
+      error.status = response.status;
+      error.code = data.code;
+      throw error;
+    }
+    return data;
+  }
+
+  private async uploadCommunicationAttachment(path: string, file: File) {
+    if (file.size > 10 * 1024 * 1024) throw new Error('O arquivo excede o limite máximo de 10 MB.');
+    const response = await fetch(`/api${path}?filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.token || ''}`, 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(data.error || 'Não foi possível enviar o arquivo.') as Error & { status?: number; code?: string };
       error.status = response.status;
       error.code = data.code;
       throw error;

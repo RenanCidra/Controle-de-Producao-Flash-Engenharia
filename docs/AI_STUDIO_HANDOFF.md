@@ -178,3 +178,10 @@ Quando o acesso à origem for definido, implementar sincronização incremental 
 
 Os relatórios já foram fornecidos para a simulação. A próxima solicitação ao TI deve priorizar dicionário de dados e confirmação das chaves/relacionamentos de SC5/SC6, OP/roteiro/revisão, empenhos, recursos/centros de trabalho e apontamentos/estornos, além de uma forma suportada de consulta somente leitura, autenticação, paginação e limites. Não solicitar nem armazenar senhas ou tokens em planilhas/documentos; quando houver acesso, mantê-los no mecanismo de segredos aprovado pela empresa.
 
+## Etapas recentes da Central de Comunicação
+
+- Busca global protegida por associação à conversa/grupo e pelo marco de limpeza do histórico do usuário, com paginação e exclusão de mensagens apagadas. Índice trigram é aplicado separadamente pelo comando `npm run db:migrate:communications-search`.
+- Edição de mensagens de texto próprias até 15 minutos após envio. API revalida autoria, participação e prazo na leitura e no `UPDATE`; eventos de auditoria guardam tipo, conversa/grupo e tamanho, nunca o texto alterado. A migração é aplicada por `npm run db:migrate:communications`.
+- Anexos de documentos da Central: PDF, DOCX, XLSX, PPTX, CSV e TXT até 10 MB. Os bytes ficam no armazenamento privado atual, a API limita download a participantes da conversa/grupo e responde com `Content-Disposition: attachment` e `nosniff`. O upload é auditado sem registrar conteúdo ou nome; a retenção de mídia da conversa remove o objeto junto da mensagem após 90 dias. Requer a migração `npm run db:migrate:communications`.
+- Preview local mantém a simulação sem upload e sem usar o banco real. A build não comprova permissões do bucket nem execução das migrações de destino.
+
