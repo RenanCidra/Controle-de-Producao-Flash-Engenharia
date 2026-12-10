@@ -22,6 +22,7 @@ const INCREMENTAL_SQL_FILES = [
   '20261210_communications_message_editing.sql',
   '20261210_communications_file_attachments.sql',
   '20261210_communications_realtime.sql',
+  '20261210_communications_events.sql',
   '20261210_communications_reliability.sql',
 ] as const;
 

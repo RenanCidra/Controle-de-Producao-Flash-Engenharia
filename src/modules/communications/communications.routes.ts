@@ -81,13 +81,18 @@ function messagePageOptions(req: Request) {
   const rawBefore = req.query.beforeId, rawAfter = req.query.afterId, rawChangedAfter = req.query.changedAfter;
   const beforeId = typeof rawBefore === 'string' ? Number(rawBefore) : null;
   const afterId = typeof rawAfter === 'string' ? Number(rawAfter) : null;
-  const changedAfterDate = typeof rawChangedAfter === 'string' ? new Date(rawChangedAfter) : null;
+  const parsedChangedAfter = typeof rawChangedAfter === 'string' ? new Date(rawChangedAfter) : null;
+  // Keep a small overlap because the client cursor is wall-clock based and a
+  // message can commit between the database snapshot and cursor persistence.
+  const changedAfterDate = parsedChangedAfter && Number.isFinite(parsedChangedAfter.getTime())
+    ? new Date(parsedChangedAfter.getTime() - 60_000)
+    : null;
   const requestedLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : MESSAGE_PAGE_SIZE;
   const rawSearch = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 120) : '';
   return {
     beforeId: Number.isSafeInteger(beforeId) && beforeId! > 0 ? beforeId : null,
     afterId: Number.isSafeInteger(afterId) && afterId! > 0 ? afterId : null,
-    changedAfter: changedAfterDate && Number.isFinite(changedAfterDate.getTime()) ? changedAfterDate : null,
+    changedAfter: changedAfterDate,
     search: rawSearch,
     limit: Number.isSafeInteger(requestedLimit) ? Math.min(50, Math.max(1, requestedLimit)) : MESSAGE_PAGE_SIZE,
   };
