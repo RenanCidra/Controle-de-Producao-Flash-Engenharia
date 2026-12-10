@@ -2647,6 +2647,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
           const own = message.authorUid === api.getUser()?.uid;
           const readByCount = message.readByCount || 0;
           const recipientCount = message.recipientCount || 0;
+          const allRecipientsRead = recipientCount > 0 && readByCount >= recipientCount;
           const isActiveHighlight = selectedMessageId === message.id || highlightedMessageId === message.id;
           return <article key={`msg-${message.id || index}-${message.createdAt || ''}`} data-message-id={message.id} data-message-bubble data-message-own={own ? 'true' : 'false'} className={`group relative w-fit min-w-0 max-w-[90%] rounded-xl border px-3.5 py-2.5 shadow-sm transition-[border-color,box-shadow] duration-200 sm:max-w-[82%] ${own ? 'ml-auto border-[#D4AE58] bg-[#FFF4D6]' : 'border-[#C4CED9] bg-white'} ${isActiveHighlight ? 'border-amber-500 ring-2 ring-amber-400/35' : ''}`}>
             <AnimatePresence>
@@ -2716,7 +2717,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
               </p>
             )}
             {!!message.reactions?.length && <div className="mt-2 flex flex-wrap gap-1.5">{message.reactions.map(reaction => <button key={reaction.emoji} type="button" onClick={() => onToggleReaction(message, reaction.emoji)} aria-label={`${reaction.emoji}, ${reaction.count} reações${reaction.reactedByMe ? ', sua reação' : ''}`} aria-pressed={reaction.reactedByMe} className={`rounded-full border px-2 py-0.5 text-xs transition ${reaction.reactedByMe ? 'border-[#D59A12] bg-[#FFF1C8]' : 'border-[#DCE3EB] bg-white hover:bg-[#F1F4F7]'}`}>{reaction.emoji} <span className="text-[10px] text-slate-600">{reaction.count}</span></button>)}</div>}
-            <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-400">{messageActions.favoriteIds.includes(message.id) && <Star size={11} className="fill-amber-400 text-amber-500" aria-label={translateText('Favorita')} />}{message.editedAt && !message.deletedAt && <span>{translateText('Editada')}</span>}<time>{formatMessageTime(message.createdAt)}</time>{own && recipientCount > 0 && <span title={readByCount ? `Lida por ${readByCount} de ${recipientCount}` : 'Enviada'} aria-label={readByCount ? `Lida por ${readByCount} de ${recipientCount}` : 'Enviada'} className={readByCount ? 'text-sky-600' : 'text-slate-400'}>{readByCount ? <CheckCheck size={13}/> : <Check size={13}/>}</span>}</div>
+            <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-400">{messageActions.favoriteIds.includes(message.id) && <Star size={11} className="fill-amber-400 text-amber-500" aria-label={translateText('Favorita')} />}{message.editedAt && !message.deletedAt && <span>{translateText('Editada')}</span>}<time>{formatMessageTime(message.createdAt)}</time>{own && recipientCount > 0 && <span title={allRecipientsRead ? 'Lida por todos' : readByCount ? `Lida por ${readByCount} de ${recipientCount}` : 'Enviada'} aria-label={allRecipientsRead ? 'Lida por todos' : readByCount ? `Lida por ${readByCount} de ${recipientCount}` : 'Enviada'} className={allRecipientsRead ? 'text-sky-600' : 'text-slate-400'}>{readByCount ? <CheckCheck size={13}/> : <Check size={13}/>}</span>}</div>
           </article>;
         })}
       </div>
