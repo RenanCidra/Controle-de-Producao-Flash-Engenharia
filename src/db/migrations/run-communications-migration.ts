@@ -23,6 +23,7 @@ try {
     readFile(fileURLToPath(new URL('./20261210_communications_file_attachments.sql', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('./20261210_communications_realtime.sql', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('./20261210_communications_events.sql', import.meta.url)), 'utf8'),
+    readFile(fileURLToPath(new URL('./20261210_communications_notifications.sql', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('./20261210_communications_reliability.sql', import.meta.url)), 'utf8'),
   ]);
   const client = await pool.connect();

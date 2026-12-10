@@ -3,6 +3,8 @@ import { db } from '../../db/index.ts';
 import {
   notificationPreferences,
   notifications,
+  communicationDirectMembers,
+  communicationGroupMembers,
   productionOccurrences,
   pushSubscriptions,
   users,
@@ -223,6 +225,8 @@ export class NotificationsRepository {
     entries: Array<{
       userId: number;
       occurrenceId: number | null;
+      communicationKind?: 'group' | 'direct' | null;
+      communicationId?: number | null;
       type: NotificationEventType;
       title: string;
       bodyPreview: string;
@@ -230,6 +234,13 @@ export class NotificationsRepository {
   ) {
     if (!entries.length) return [];
     return db.insert(notifications).values(entries).returning();
+  }
+
+  static async listCommunicationRecipientIds(kind: 'group' | 'direct', conversationId: number, actorUserId: number) {
+    const rows = kind === 'group'
+      ? await db.select({ userId: communicationGroupMembers.userId }).from(communicationGroupMembers).where(eq(communicationGroupMembers.groupId, conversationId))
+      : await db.select({ userId: communicationDirectMembers.userId }).from(communicationDirectMembers).where(eq(communicationDirectMembers.conversationId, conversationId));
+    return rows.map((row) => row.userId).filter((userId) => userId !== actorUserId);
   }
 
   static async listActiveSubscriptionsForUsers(userIds: number[]) {

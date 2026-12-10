@@ -19,6 +19,7 @@ import {
 import { AuditService } from '../../services/audit.service.ts';
 import { transcribeAudioBuffer } from '../storage/audio-transcription.service.ts';
 import { requireMediaUploadCapacity } from '../storage/storage-monitor.service.ts';
+import { NotificationsService } from '../notifications/notifications.service.ts';
 import { emitCommunicationChange, subscribeToCommunicationChanges } from './communication-events.ts';
 
 const router = Router();
@@ -1289,6 +1290,14 @@ router.post('/direct/messages', requirePermission('communications:write'), allow
     return { conversationId: conversation.id, message: publicMessage(message) };
   });
   emitCommunicationChange({ kind: 'direct', scopeId: result.conversationId, messageId: result.message.id });
+  void NotificationsService.notifyCommunicationMessage({
+    kind: 'direct',
+    conversationId: result.conversationId,
+    messageId: result.message.id,
+    actorUserId: req.user!.userId,
+    authorName: req.user!.name,
+    body,
+  });
   return res.status(201).json(result);
 }));
 
@@ -1322,6 +1331,14 @@ router.post('/direct/:id/messages', requirePermission('communications:write'), a
     },
   );
   emitCommunicationChange({ kind: 'direct', scopeId: id, messageId: message.id });
+  void NotificationsService.notifyCommunicationMessage({
+    kind: 'direct',
+    conversationId: id,
+    messageId: message.id,
+    actorUserId: req.user!.userId,
+    authorName: req.user!.name,
+    body,
+  });
   return res.status(201).json(publicMessage(message));
 }));
 
@@ -1939,6 +1956,14 @@ router.post('/groups/:id/messages', requirePermission('communications:write'), a
     },
   );
   emitCommunicationChange({ kind: 'group', scopeId: id, messageId: message.id });
+  void NotificationsService.notifyCommunicationMessage({
+    kind: 'group',
+    conversationId: id,
+    messageId: message.id,
+    actorUserId: req.user!.userId,
+    authorName: req.user!.name,
+    body,
+  });
   return res.status(201).json(publicMessage(message));
 }));
 router.post('/groups/:id/audio', requirePermission('communications:write'), requireMediaUploadCapacity, express.raw({ type: 'audio/*', limit: MAX_AUDIO_BYTES }), asyncHandler(async (req, res) => {

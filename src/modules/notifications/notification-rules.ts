@@ -8,6 +8,8 @@ export type NotificationEventType =
   | 'OCCURRENCE_ESCALATED_30M'
   | 'OCCURRENCE_SLA_BREACH'
   | 'OCCURRENCE_COMPLETED'
+  | 'COMMUNICATION_MESSAGE'
+  | 'COMMUNICATION_MENTION'
   | 'SHIFT_SUMMARY';
 
 const CLOCK_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -202,6 +204,16 @@ export function buildGenericNotificationCopy(input: {
       return {
         title: 'Ocorrência concluída',
         bodyPreview: `Uma ocorrência do setor ${sector} foi concluída. Toque para conferir.`,
+      };
+    case 'COMMUNICATION_MESSAGE':
+      return {
+        title: 'Nova mensagem na Central',
+        bodyPreview: 'Você recebeu uma nova mensagem na Central de Comunicação.',
+      };
+    case 'COMMUNICATION_MENTION':
+      return {
+        title: 'Você foi mencionado',
+        bodyPreview: 'Você foi mencionado em uma conversa da Central de Comunicação.',
       };
     case 'SHIFT_SUMMARY':
       return {

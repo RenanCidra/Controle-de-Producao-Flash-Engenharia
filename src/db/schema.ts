@@ -469,6 +469,8 @@ export const notifications = pgTable("notifications", {
   id: serial("id").primaryKey(),
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   occurrenceId: integer("occurrence_id").references(() => productionOccurrences.id, { onDelete: "cascade" }),
+  communicationKind: text("communication_kind"),
+  communicationId: integer("communication_id"),
   type: text("type").notNull(),
   title: text("title").notNull(),
   bodyPreview: text("body_preview").notNull(),
@@ -478,6 +480,7 @@ export const notifications = pgTable("notifications", {
 }, (table) => [
   index("notifications_user_read_created_idx").on(table.userId, table.isRead, table.createdAt),
   index("notifications_occurrence_idx").on(table.occurrenceId),
+  index("notifications_communication_idx").on(table.communicationKind, table.communicationId),
 ]);
 
 // One row per device/browser endpoint for Web Push delivery even when logged out.
