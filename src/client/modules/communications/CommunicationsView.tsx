@@ -2636,12 +2636,13 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
     const tryScroll = (attemptsLeft: number) => {
       const target = scrollerRef.current?.querySelector(`[data-message-id="${messageId}"]`);
       if (target instanceof HTMLElement) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        window.setTimeout(() => target.focus({ preventScroll: true }), 420);
       } else if (attemptsLeft > 0) {
-        requestAnimationFrame(() => tryScroll(attemptsLeft - 1));
+        window.setTimeout(() => tryScroll(attemptsLeft - 1), 90);
       }
     };
-    requestAnimationFrame(() => tryScroll(3));
+    window.setTimeout(() => tryScroll(8), 40);
     quotedTimerRef.current = window.setTimeout(() => {
       setQuotedMessageId(current => current === messageId ? null : current);
       quotedTimerRef.current = null;
@@ -2731,7 +2732,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
           const recipientCount = message.recipientCount || 0;
           const allRecipientsRead = recipientCount > 0 && readByCount >= recipientCount;
           const isActiveHighlight = selectedMessageId === message.id || highlightedMessageId === message.id || quotedMessageId === message.id;
-          return <article key={`msg-${message.id || index}-${message.createdAt || ''}`} data-message-id={message.id} data-message-bubble data-message-own={own ? 'true' : 'false'} className={`group relative w-fit min-w-0 max-w-[90%] rounded-xl border px-3.5 py-2.5 shadow-sm transition-[border-color,box-shadow,transform,background-color] duration-300 sm:max-w-[82%] ${own ? 'ml-auto border-[#D4AE58] bg-[#FFF4D6]' : 'border-[#C4CED9] bg-white'} ${isActiveHighlight ? 'border-[#FFAA00] bg-[#FFF1C8] shadow-[0_0_0_4px_rgba(255,170,0,0.18),0_10px_30px_rgba(38,53,72,0.16)] ring-2 ring-[#FFAA00]/50' : ''}`}>
+          return <article key={`msg-${message.id || index}-${message.createdAt || ''}`} data-message-id={message.id} data-message-bubble data-message-own={own ? 'true' : 'false'} tabIndex={quotedMessageId === message.id ? -1 : undefined} className={`group relative w-fit min-w-0 max-w-[90%] rounded-xl border px-3.5 py-2.5 shadow-sm transition-[border-color,box-shadow,transform,background-color] duration-300 sm:max-w-[82%] ${own ? 'ml-auto border-[#D4AE58] bg-[#FFF4D6]' : 'border-[#C4CED9] bg-white'} ${isActiveHighlight ? 'border-[#FFAA00] bg-[#FFF1C8] shadow-[0_0_0_4px_rgba(255,170,0,0.18),0_10px_30px_rgba(38,53,72,0.16)] ring-2 ring-[#FFAA00]/50' : ''} ${quotedMessageId === message.id ? 'communication-message-quoted-focus' : ''}`}>
             <AnimatePresence>
               {openMenuId === message.id && <motion.div
                 key={`menu-${message.id}`}

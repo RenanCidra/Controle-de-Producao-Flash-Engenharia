@@ -19,6 +19,8 @@ export type ActiveTab =
   | 'home'
   | 'traceability'
   | 'occurrences'
+  | 'collaborators'
+  | 'pmp'
   | 'communications'
   | 'production-orders'
   | 'production-lines'
@@ -67,9 +69,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'traceability', label: 'Pedidos e OPs', icon: GitBranch },
     { id: 'occurrences', label: 'Gestão de ocorrências', icon: ClipboardList },
     ...(isSupervisorOrAdmin
-      ? [{ label: 'Colaboradores', icon: Users, badge: 'Planejado', planned: true }]
+      ? [{ id: 'collaborators' as ActiveTab, label: 'Colaboradores', icon: Users }]
       : []),
-    { label: 'PMP · Mestre da Produção', icon: CalendarDays, badge: 'Planejado', planned: true },
+    { id: 'pmp', label: 'PMP · Mestre da Produção', icon: CalendarDays },
   ];
 
   return (

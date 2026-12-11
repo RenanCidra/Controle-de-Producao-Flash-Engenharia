@@ -365,6 +365,40 @@ html[data-theme="dark"] [data-theme-assistant-chat] [class~="text-amber-800"] { 
   }
 }
 
+@keyframes communication-message-quoted-focus {
+  0% {
+    transform: translateY(3px) scale(0.99);
+    box-shadow: 0 0 0 0 rgb(255 170 0 / 0%), 0 2px 8px rgb(38 53 72 / 8%);
+    filter: saturate(0.9);
+  }
+  18% {
+    transform: translateY(0) scale(1.015);
+    box-shadow: 0 0 0 5px rgb(255 170 0 / 24%), 0 12px 34px rgb(38 53 72 / 18%);
+    filter: saturate(1.08);
+  }
+  48% {
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 4px rgb(255 170 0 / 18%), 0 10px 30px rgb(38 53 72 / 16%);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 rgb(255 170 0 / 0%), 0 2px 8px rgb(38 53 72 / 8%);
+    filter: saturate(1);
+  }
+}
+
+.communication-message-quoted-focus {
+  animation: communication-message-quoted-focus 2.6s cubic-bezier(0.22, 1, 0.36, 1);
+  scroll-margin-block: 35%;
+  will-change: transform, box-shadow, filter;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .communication-message-quoted-focus {
+    animation: none;
+  }
+}
+
 @keyframes magic-micro-dust {
   0%,
   100% {

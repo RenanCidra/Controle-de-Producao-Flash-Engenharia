@@ -59,6 +59,8 @@ const InventoryView = lazy(() => import('./client/modules/inventory/InventoryVie
 const IntegrationsView = lazy(() => import('./client/modules/integrations/IntegrationsView.tsx').then(module => ({ default: module.IntegrationsView })));
 const SettingsView = lazy(() => import('./client/modules/settings/SettingsView.tsx').then(module => ({ default: module.SettingsView })));
 const CommunicationsView = lazy(() => import('./client/modules/communications/CommunicationsView.tsx').then(module => ({ default: module.CommunicationsView })));
+const CollaboratorsView = lazy(() => import('./client/modules/collaborators/CollaboratorsView.tsx').then(module => ({ default: module.CollaboratorsView })));
+const PmpView = lazy(() => import('./client/modules/pmp/PmpView.tsx').then(module => ({ default: module.PmpView })));
 
 const DEV_PREVIEW_AUTH = import.meta.env.DEV && import.meta.env.VITE_DEV_PREVIEW_AUTH === 'true';
 const DEV_PREVIEW_USER: AuthUser = {
@@ -750,6 +752,10 @@ export default function App() {
                   }}
                 />
               )}
+
+              {activeTab === 'collaborators' && <CollaboratorsView />}
+
+              {activeTab === 'pmp' && <PmpView />}
 
               {activeTab === 'production-orders' && (
                 <ProductionOrdersView
