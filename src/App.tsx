@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
-import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
+import { CheckCircle2, AlertCircle, RefreshCw, ArrowLeft } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { api, AuthUser, type FeedbackCategory, type MirrorFreshness } from './client/api.ts';
 import { Sidebar, ActiveTab } from './client/components/Sidebar.tsx';
@@ -590,6 +590,8 @@ export default function App() {
     />;
   }
 
+  const isFocusedModule = activeTab !== 'home';
+
   return (
     <div key={languageRevision} className="flex h-screen w-screen overflow-hidden bg-[#F1F4F7] font-sans text-[#263548] antialiased">
       {DEV_PREVIEW_AUTH && (
@@ -693,7 +695,7 @@ export default function App() {
         /></Suspense></ModuleErrorBoundary>
       ) : (
         <div className="flex h-[100dvh] w-full min-w-0 overflow-hidden bg-[#F1F4F7]">
-          <Sidebar
+          {!isFocusedModule && <Sidebar
             activeTab={activeTab}
             setActiveTab={(tab) => tab === 'communications' ? navigateToCommunications() : setActiveTab(tab)}
             currentUser={currentUser}
@@ -708,7 +710,7 @@ export default function App() {
             mobileOpen={mobileSidebarOpen}
             onToggleCollapse={() => setSidebarCollapsed((collapsed) => !collapsed)}
             onCloseMobile={() => setMobileSidebarOpen(false)}
-          />
+          />}
 
           <main
             data-theme-wallpaper="app"
@@ -720,6 +722,15 @@ export default function App() {
               backgroundAttachment: 'fixed',
             }}
           >
+            {isFocusedModule && (
+              <div className="flex h-12 shrink-0 items-center gap-3 border-b border-[#DCE3EB] bg-white/90 px-4 shadow-sm backdrop-blur sm:px-6">
+                <button type="button" onClick={() => setActiveTab('home')} className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#475569] transition hover:bg-[#F1F4F7] hover:text-[#263548] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFAA00]" aria-label="Voltar ao painel inicial">
+                  <ArrowLeft size={16} /> Voltar ao painel
+                </button>
+                <span className="h-4 w-px bg-[#DCE3EB]" aria-hidden="true" />
+                <span className="truncate text-xs font-semibold text-[#263548]">{activeTab === 'dashboard' ? 'Painel Geral' : activeTab === 'traceability' ? 'Pedidos e OPs' : activeTab === 'occurrences' ? 'Gestão de ocorrências' : activeTab === 'collaborators' ? 'Colaboradores' : activeTab === 'pmp' ? 'PMP · Mestre da Produção' : 'Módulo Flash'}</span>
+              </div>
+            )}
             <Header
               plantCode={factoryProfile?.plantCode}
               currentUser={currentUser}
