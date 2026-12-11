@@ -407,7 +407,7 @@ export const OccurrencesView: React.FC<OccurrencesViewProps> = ({ initialNumeroO
   const nowMs = Date.now();
 
   return (
-    <div className="mx-auto max-w-[1520px] overflow-hidden rounded-xl border border-[#DCE3EB] bg-[#F8FAFC] text-[#263548] shadow-sm">
+    <div data-occurrences-workspace className="mx-auto max-w-[1520px] overflow-hidden rounded-xl border border-[#DCE3EB] bg-[#F8FAFC] text-[#263548] shadow-sm">
       <header className="flex flex-col gap-3 border-b border-[#DCE3EB] bg-white px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div className="min-w-0">
           <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-800">Flash Engenharia · Produção</p>

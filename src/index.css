@@ -393,6 +393,71 @@ html[data-theme="dark"] [data-theme-assistant-chat] [class~="text-amber-800"] { 
   will-change: transform, box-shadow, filter;
 }
 
+/* Workspace operacional da Gestão de Ocorrências: inspirado em uma folha de controle,
+   mas alinhado à paleta azul-marinho e dourado da Flash. */
+[data-occurrences-workspace] {
+  border-color: #243653 !important;
+  background: #0d1729 !important;
+  color: #e7eef8 !important;
+  box-shadow: 0 18px 45px rgb(8 15 28 / 22%) !important;
+}
+[data-occurrences-workspace] header,
+[data-occurrences-workspace] nav,
+[data-occurrences-workspace] main,
+[data-occurrences-workspace] [class*="bg-white"] {
+  background-color: #111d32 !important;
+  border-color: #243653 !important;
+}
+[data-occurrences-workspace] article,
+[data-occurrences-workspace] form,
+[data-occurrences-workspace] [role="status"] {
+  background-color: #0e192c !important;
+}
+[data-occurrences-workspace] article,
+[data-occurrences-workspace] form,
+[data-occurrences-workspace] table,
+[data-occurrences-workspace] button {
+  border-color: #263a5b !important;
+}
+[data-occurrences-workspace] [class*="text-[#263548]"],
+[data-occurrences-workspace] [class*="text-[#475569]"] {
+  color: #e7eef8 !important;
+}
+[data-occurrences-workspace] [class*="text-[#64748B]"],
+[data-occurrences-workspace] [class*="text-slate-500"],
+[data-occurrences-workspace] [class*="text-slate-600"] {
+  color: #8fa2bd !important;
+}
+[data-occurrences-workspace] input,
+[data-occurrences-workspace] select,
+[data-occurrences-workspace] textarea {
+  border-color: #304665 !important;
+  background-color: #0d1729 !important;
+  color: #e7eef8 !important;
+}
+[data-occurrences-workspace] input::placeholder,
+[data-occurrences-workspace] textarea::placeholder {
+  color: #7185a2 !important;
+}
+[data-occurrences-workspace] table thead,
+[data-occurrences-workspace] nav button[aria-current="page"] {
+  background-color: #172640 !important;
+}
+[data-occurrences-workspace] table tr,
+[data-occurrences-workspace] article > div {
+  border-color: #263a5b !important;
+}
+[data-occurrences-workspace] [class*="text-amber-800"] {
+  color: #ffc44d !important;
+}
+[data-occurrences-workspace] button[class*="bg-amber-300"] {
+  background: #ffab00 !important;
+  color: #162238 !important;
+}
+[data-occurrences-workspace] button:hover[class*="bg-amber-300"] {
+  background: #ffc44d !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .communication-message-quoted-focus {
     animation: none;
