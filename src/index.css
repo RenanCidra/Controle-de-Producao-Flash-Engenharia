@@ -212,8 +212,11 @@ html[data-theme="mixed"] [data-message-bubble][data-message-own="true"] {
   border-color: #cfa84b !important;
   box-shadow: 0 1px 2px rgb(120 83 10 / 9%) !important;
 }
+[data-message-quote] { cursor: pointer; }
 html[data-theme="mixed"] [data-message-bubble][data-message-own="false"] [data-message-quote] { background-color: #e9eef4 !important; border-left-color: #d97706 !important; }
+html[data-theme="mixed"] [data-message-bubble][data-message-own="false"] [data-message-quote]:hover { background-color: #dfe7f0 !important; border-color: #c58a12 !important; }
 html[data-theme="mixed"] [data-message-bubble][data-message-own="true"] [data-message-quote] { background-color: #f6e5b7 !important; border-left-color: #b45309 !important; }
+html[data-theme="mixed"] [data-message-bubble][data-message-own="true"] [data-message-quote]:hover { background-color: #efd99d !important; border-color: #b45309 !important; }
 html[data-theme="mixed"] [data-theme-communications-root] [data-theme-assistant-chat] > form { background-color: #d8e0eb !important; border-color: #aeb9c7 !important; }
 html[data-theme="mixed"] [data-theme-communications-root] [data-theme-assistant-chat] > form > [data-chat-composer-pill] { background-color: #fff !important; border-color: #8e9cad !important; box-shadow: 0 1px 3px rgb(15 23 42 / 8%) !important; }
 
@@ -253,7 +256,9 @@ html[data-theme="light"] [data-message-bubble][data-message-own="true"] {
   box-shadow: 0 1px 2px rgb(120 83 10 / 9%) !important;
 }
 html[data-theme="light"] [data-message-bubble][data-message-own="false"] [data-message-quote] { background-color: #eaecf0 !important; border-left-color: #c98a00 !important; }
+html[data-theme="light"] [data-message-bubble][data-message-own="false"] [data-message-quote]:hover { background-color: #e0e3e9 !important; border-color: #a8750b !important; }
 html[data-theme="light"] [data-message-bubble][data-message-own="true"] [data-message-quote] { background-color: #f6e5b7 !important; border-left-color: #b45309 !important; }
+html[data-theme="light"] [data-message-bubble][data-message-own="true"] [data-message-quote]:hover { background-color: #efd99d !important; border-color: #92400e !important; }
 html[data-theme="light"] [data-theme-communications-root] [data-theme-assistant-chat] > form { background-color: #d8dce2 !important; border-color: #b0b7c2 !important; }
 html[data-theme="light"] [data-theme-communications-root] [data-theme-assistant-chat] > form > [data-chat-composer-pill] { background-color: #fff !important; border-color: #848d98 !important; box-shadow: 0 1px 3px rgb(20 25 32 / 8%) !important; }
 
@@ -272,6 +277,11 @@ html[data-theme="dark"] [data-theme-communications-root] [class~="border-[#DCE3E
 html[data-theme="dark"] [data-theme-communications-root] [class~="border-[#E7ECF1]"],
 html[data-theme="dark"] [data-theme-communications-root] [class~="border-[#F1F4F7]"],
 html[data-theme="dark"] [data-theme-communications-root] [class~="border-slate-200"] { border-color: #303030 !important; }
+html[data-theme="dark"] [data-message-quote] { background-color: #1f1f1f !important; border-color: #383838 !important; border-left-color: #d97706 !important; }
+html[data-theme="dark"] [data-message-quote]:hover { background-color: #2f2f2f !important; border-color: #525252 !important; border-left-color: #ffaa00 !important; }
+html[data-theme="dark"] [data-quote-media-tile] { background-color: #181818 !important; border-color: #383838 !important; }
+html[data-theme="dark"] [data-message-quote-author],
+html[data-theme="dark"] [data-composer-reply-author] { color: #f2b84b !important; }
 
 /* Keep the direct assistant chat and its history panel in the same charcoal scale. */
 html[data-theme="dark"] [data-theme-assistant-chat] { background-color: #1b1b1b !important; color: #ededed; }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Check, CheckCheck, ChevronDown, Copy, Download, FileText, Forward, Home, Image as ImageIcon, ImagePlus, Info, MessageCircle, MessageSquarePlus, Mic, MoreVertical, Paperclip, Pencil, Pin, Plus, Reply, Search, Smile, Sparkles, Star, Trash2, UserRound, Users, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Camera, Check, CheckCheck, ChevronDown, Copy, Download, FileText, Forward, Home, Image as ImageIcon, ImagePlus, Info, MessageCircle, MessageSquarePlus, Mic, MoreVertical, Paperclip, Pencil, Pin, Plus, Reply, Search, Smile, Sparkles, Star, Trash2, UserRound, Users, X } from 'lucide-react';
 import { api, type AuthUser, type DrawingOverlayData, type FeedbackCategory, type StorageStatusSummary } from '../../api.ts';
 import { UserAccountMenu } from '../../components/UserAccountMenu.tsx';
 import { AudioRecorderButton } from '../../components/AudioRecorderButton.tsx';
@@ -10,6 +10,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { AssistantDirectChat, type AssistantForwardPayload } from './AssistantDirectChat.tsx';
 import { SendPlaneIcon } from '../../components/SendPlaneIcon.tsx';
 import { AnnotatedImagePreview } from '../../components/AnnotatedImagePreview.tsx';
+import { DrawingOverlaySvg } from '../../components/DrawingOverlaySvg.tsx';
 import { MediaGalleryLightbox, type MediaLightboxItem } from '../../components/MediaGalleryLightbox.tsx';
 import { PreSendImageModal, type PreparedImageUpload } from '../../components/PreSendImageModal.tsx';
 import { groupMessagesByDay } from '../../lib/chat-dates.ts';
@@ -2299,7 +2300,7 @@ export const CommunicationsView: React.FC<{
               />
             )}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} groupId={selectedGroupId} conversationKey={`group:${selectedGroupId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'group', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onEdit={openMessageEditor} onToggleReaction={toggleMessageReaction}/></div>}</div>
-            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} pendingCount={pendingTextQueue.filter(item => item.kind === 'group' && item.conversationId === selectedGroupId).length} mentionCandidates={directory} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
+            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} pendingCount={pendingTextQueue.filter(item => item.kind === 'group' && item.conversationId === selectedGroupId).length} mentionCandidates={directory} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)} currentUserUid={currentUid} groupId={selectedGroupId}/>
             <PreSendImageModal
               contained
               open={Boolean(pendingImageFiles?.length)}
@@ -2330,7 +2331,7 @@ export const CommunicationsView: React.FC<{
               />
             )}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{messagesLoading && !messages.length ? <LoadingState compact label={translateText('Carregando mensagens…')} /> : messagesError && !messages.length ? <DataUnavailableState compact title="Mensagens indisponíveis" description={messagesErrorDetail || 'Não foi possível carregar esta conversa. Verifique sua conexão e tente novamente.'} onRetry={() => { loadedConversationRef.current = null; void loadMessages(); }} /> : <div className="flex min-h-0 flex-1 flex-col">{messagesError && <div role="status" className="flex items-center justify-between gap-3 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span>Sem conexão com o servidor. Mantendo as mensagens já carregadas.</span><button type="button" onClick={() => void loadMessages()} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar atualizar</button></div>}<MessageList messages={displayedMessages} searchQuery={conversationSearchQuery} loadingSearch={displayedSearchLoading} selectedMessageId={messageDetails?.id ?? null} highlightedMessageId={highlightedMessageId} scrollerRef={messageListRef} loadOlder={loadOlderMessages} hasOlder={displayedHasOlder} loadingOlder={loadingOlder} directId={selectedDirectId} conversationKey={`direct:${selectedDirectId}`} currentUserUid={currentUid} canConvert={canCreateOccurrences} messageActions={messageActions} onTogglePinned={togglePinnedMessageId} onToggleFavorite={toggleFavoriteMessageId} onOpenImage={(msgId) => setLightboxMessageId(msgId)} onConvertToOccurrence={(message) => setConvertTarget({ sourceKind: 'direct', sourceMessageId: message.id, initialText: message.body })} onAskAssistant={(message) => { void forwardMessageToAssistant(message); }} onReply={setReplyingTo} onForward={setForwardingMessage} onDetails={message => { setProfileUser(null); setConversationInfoOpen(false); setMessageDetails(message); }} onDelete={setMessageToDelete} onEdit={openMessageEditor} onToggleReaction={toggleMessageReaction}/></div>}</div>
-            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} pendingCount={pendingTextQueue.filter(item => item.kind === 'direct' && item.conversationId === selectedDirectId).length} mentionCandidates={directory} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)}/>
+            <MessageComposer body={body} setBody={setBody} send={send} sending={sendingMessage} pendingCount={pendingTextQueue.filter(item => item.kind === 'direct' && item.conversationId === selectedDirectId).length} mentionCandidates={directory} mediaDisabled={Boolean(!localPreview && storageStatus?.degradedMode)} degradedNotice={!localPreview && storageStatus?.degradedMode ? translateText('Armazenamento quase cheio - envie só texto por enquanto') : null} onSendAudio={sendAudioMessage} onSelectImages={openImagePreviewModal} onSelectFiles={files => { void sendPreparedAttachments(files); }} replyingTo={replyingTo} cancelReply={() => setReplyingTo(null)} currentUserUid={currentUid} directId={selectedDirectId}/>
             <PreSendImageModal
               contained
               open={Boolean(pendingImageFiles?.length)}
@@ -2345,10 +2346,16 @@ export const CommunicationsView: React.FC<{
         </> : <div className="m-auto max-w-md px-6 text-center"><div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-white text-[#916B19] shadow-sm"><MessageCircle size={28}/></div><h2 className="text-lg font-semibold text-[#263548]">Sua comunicação de produção</h2><p className="mt-2 text-sm leading-6 text-slate-500">Selecione uma conversa, grupo ou ocorrência. As mensagens ficam visíveis apenas para seus participantes.</p></div>}
         {error && <div role="alert" className="flex items-center justify-between gap-3 border-t border-slate-200/70 bg-transparent px-4 py-1.5 text-[11px] text-slate-500"><span className="min-w-0 truncate">{error}</span>{body.trim() && <button type="button" onClick={() => { setError(''); void send(); }} className="shrink-0 font-semibold text-[#916B19] underline underline-offset-2">Tentar novamente</button>}</div>}
         <AnimatePresence>
-          {messageDetails && <>
-            <motion.button type="button" aria-label={translateText('Fechar detalhes da mensagem')} onClick={() => setMessageDetails(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-30 bg-black/30 lg:hidden" />
-            <MessageDetailsPanel message={messages.find(message => message.id === messageDetails.id) || messageDetails} onClose={() => setMessageDetails(null)} />
-          </>}
+          {messageDetails && (() => {
+            const activeDetailMessage = messages.find(message => message.id === messageDetails.id) || messageDetails;
+            const detailQuotedMessage = activeDetailMessage.replyToMessageId
+              ? messages.find(message => message.id === activeDetailMessage.replyToMessageId) || null
+              : null;
+            return <>
+              <motion.button type="button" aria-label={translateText('Fechar detalhes da mensagem')} onClick={() => setMessageDetails(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-30 bg-black/30 lg:hidden" />
+              <MessageDetailsPanel message={activeDetailMessage} quotedMessage={detailQuotedMessage} currentUserUid={currentUid} onClose={() => setMessageDetails(null)} />
+            </>;
+          })()}
           {groupDetailsOpen && selectedGroup && <>
             <motion.button type="button" aria-label={translateText('Fechar dados do grupo')} onClick={() => setConversationInfoOpen(false)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-30 bg-black/30 lg:hidden" />
             <GroupDetailsPanel group={selectedGroup} members={groupMembers} onClose={() => setConversationInfoOpen(false)} onSelectMember={setProfileUser} />
@@ -2614,19 +2621,35 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
   const [menuPosition, setMenuPosition] = useState<React.CSSProperties>({});
   const [copied, setCopied] = useState(false);
   const [quotedMessageId, setQuotedMessageId] = useState<number | null>(null);
+  const quotedTimerRef = useRef<number | null>(null);
   const latestMessageIdRef = useRef<number | null>(null);
   const query = searchQuery.trim().toLocaleLowerCase();
   const visibleMessages = (Array.isArray(messages) ? messages : []).filter(message => !query || `${message.body} ${message.authorName}`.toLocaleLowerCase().includes(query));
   const groupedMessages = groupMessagesByDay(visibleMessages, (message) => message.createdAt);
   const quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
   const locateQuotedMessage = (messageId: number) => {
+    if (quotedTimerRef.current !== null) {
+      window.clearTimeout(quotedTimerRef.current);
+      quotedTimerRef.current = null;
+    }
     setQuotedMessageId(messageId);
-    requestAnimationFrame(() => {
+    const tryScroll = (attemptsLeft: number) => {
       const target = scrollerRef.current?.querySelector(`[data-message-id="${messageId}"]`);
-      if (target instanceof HTMLElement) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
-    window.setTimeout(() => setQuotedMessageId(current => current === messageId ? null : current), 2600);
+      if (target instanceof HTMLElement) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (attemptsLeft > 0) {
+        requestAnimationFrame(() => tryScroll(attemptsLeft - 1));
+      }
+    };
+    requestAnimationFrame(() => tryScroll(3));
+    quotedTimerRef.current = window.setTimeout(() => {
+      setQuotedMessageId(current => current === messageId ? null : current);
+      quotedTimerRef.current = null;
+    }, 2600);
   };
+  useEffect(() => () => {
+    if (quotedTimerRef.current !== null) window.clearTimeout(quotedTimerRef.current);
+  }, []);
   useEffect(() => {
     setOpenMenuId(null);
     setReactionMenuId(null);
@@ -2708,7 +2731,6 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
           const recipientCount = message.recipientCount || 0;
           const allRecipientsRead = recipientCount > 0 && readByCount >= recipientCount;
           const isActiveHighlight = selectedMessageId === message.id || highlightedMessageId === message.id || quotedMessageId === message.id;
-          const quotedPreview = quoted?.hasImage ? 'Foto' : quoted?.hasAudio ? 'Áudio' : quoted?.hasFile ? (quoted.attachmentFileName || 'Arquivo') : quoted?.body;
           return <article key={`msg-${message.id || index}-${message.createdAt || ''}`} data-message-id={message.id} data-message-bubble data-message-own={own ? 'true' : 'false'} className={`group relative w-fit min-w-0 max-w-[90%] rounded-xl border px-3.5 py-2.5 shadow-sm transition-[border-color,box-shadow,transform,background-color] duration-300 sm:max-w-[82%] ${own ? 'ml-auto border-[#D4AE58] bg-[#FFF4D6]' : 'border-[#C4CED9] bg-white'} ${isActiveHighlight ? 'border-[#FFAA00] bg-[#FFF1C8] shadow-[0_0_0_4px_rgba(255,170,0,0.18),0_10px_30px_rgba(38,53,72,0.16)] ring-2 ring-[#FFAA00]/50' : ''}`}>
             <AnimatePresence>
               {openMenuId === message.id && <motion.div
@@ -2744,7 +2766,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
               </motion.div>}
             </AnimatePresence>
             <div className="mb-1 flex min-h-8 items-center gap-2"><p className="min-w-0 truncate text-[10px] font-semibold text-[#916B19]">{message.authorName}</p>{messageActions.pinnedId === message.id && <span title={translateText('Fixada para você')} className="inline-flex shrink-0 items-center gap-0.5 text-[9px] text-slate-500"><Pin size={10}/>{translateText('Fixada')}</span>}<button type="button" data-message-action-trigger aria-haspopup="menu" onClick={event => toggleMenu(event, message.id)} aria-label={translateText('Ações da mensagem')} title={translateText('Ações da mensagem')} aria-expanded={openMenuId === message.id} className={`ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${openMenuId === message.id ? 'border-amber-500 bg-amber-100 text-[#573900]' : 'border-slate-300 bg-white/90 text-slate-600 hover:border-amber-500 hover:bg-amber-50 hover:text-[#573900] md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100'}`}><ChevronDown className={`transition-transform ${openMenuId === message.id && menuAbove ? 'rotate-180' : ''}`} size={18}/></button></div>
-            {message.replyToMessageId && <button type="button" data-message-quote aria-label={translateText('Ir para mensagem respondida')} onClick={() => locateQuotedMessage(message.replyToMessageId!)} className="mb-2 block w-full overflow-hidden rounded-lg border border-[#D8E0E8] border-l-4 border-l-[#FFAA00] bg-[#F8FAFC] text-left shadow-[0_1px_2px_rgba(38,53,72,0.06)] transition-[background-color,border-color] hover:border-[#C58A12] hover:bg-[#FFF9E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFAA00]/50"><span className="block px-3 pb-1 pt-2"><span className="block truncate text-[10px] font-bold uppercase tracking-wide text-[#916B19]">{quoted?.authorName || 'Mensagem anterior'}</span><span className="mt-0.5 block truncate text-[11px] font-medium text-slate-500">{quotedPreview || 'Conteúdo fora do histórico carregado'}</span></span></button>}
+            {message.replyToMessageId && <button type="button" data-message-quote aria-label={translateText('Ir para mensagem respondida')} onClick={() => locateQuotedMessage(message.replyToMessageId!)} className="group/quote mb-2 block w-full cursor-pointer overflow-hidden rounded-lg border border-[#D8E0E8] border-l-4 border-l-[#FFAA00] bg-[#F8FAFC] text-left shadow-[0_1px_2px_rgba(38,53,72,0.06)] transition-[background-color,border-color,box-shadow] hover:border-[#C58A12] hover:bg-[#FFF9E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFAA00]/50"><QuotedReferenceContent quoted={quoted} currentUserUid={currentUserUid} groupId={groupId} directId={directId} /></button>}
             {(message.imagePreviewUrl || (message.hasImage && !message.deletedAt && message.retentionStatus !== 'DELETED')) && (
               <div className="mb-1.5">
                 <AnnotatedImagePreview
@@ -2785,7 +2807,7 @@ const MessageList: React.FC<{ messages: Message[]; searchQuery?: string; loading
   </div>;
 };
 
-const MessageDetailsPanel: React.FC<{ message: Message; onClose: () => void }> = ({ message, onClose }) => {
+const MessageDetailsPanel: React.FC<{ message: Message; quotedMessage?: Message | null; currentUserUid?: string; onClose: () => void }> = ({ message, quotedMessage = null, currentUserUid, onClose }) => {
   const sentAt = new Date(message.createdAt);
   const readBy = message.readBy || [];
   const readTimeLabel = (value: string) => {
@@ -2793,6 +2815,20 @@ const MessageDetailsPanel: React.FC<{ message: Message; onClose: () => void }> =
     const sameDay = date.toDateString() === new Date().toDateString();
     return sameDay ? `${translateText('Hoje às')} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : date.toLocaleString();
   };
+  const quotedSummary = quotedMessage
+    ? (quotedMessage.deletedAt
+      ? translateText('Mensagem apagada')
+      : isQuotedImageMessage(quotedMessage)
+        ? translateText('Foto')
+        : isQuotedAudioMessage(quotedMessage)
+          ? translateText('Áudio')
+          : isQuotedFileMessage(quotedMessage)
+            ? (quotedMessage.attachmentFileName || quotedMessage.body || translateText('Arquivo'))
+            : quotedMessage.body)
+    : `#${message.replyToMessageId}`;
+  const quotedAuthor = quotedMessage
+    ? (currentUserUid && quotedMessage.authorUid === currentUserUid ? translateText('Você') : quotedMessage.authorName)
+    : null;
   return <motion.aside
     role="dialog"
     aria-label={translateText('Dados da mensagem')}
@@ -2813,7 +2849,7 @@ const MessageDetailsPanel: React.FC<{ message: Message; onClose: () => void }> =
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#E7ECF1] pt-2 text-[11px] text-slate-500"><span className="font-medium text-[#475569]">{message.authorName}</span><time dateTime={message.createdAt}>{sentAt.toLocaleString()}</time></div>
       </div>
 
-      {message.replyToMessageId && <div className="rounded-lg border-l-2 border-amber-400 bg-[#F8FAFC] px-3 py-2"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{translateText('Resposta a mensagem')}</p><p className="mt-1 text-xs text-[#475569]">#{message.replyToMessageId}</p></div>}
+      {message.replyToMessageId && <div className="rounded-lg border-l-2 border-amber-400 bg-[#F8FAFC] px-3 py-2"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{translateText('Resposta a mensagem')}{quotedAuthor ? ` · ${quotedAuthor}` : ''}</p><p className="mt-1 truncate text-xs text-[#475569]">{quotedSummary}</p></div>}
 
       <section aria-labelledby="message-send-status" className="space-y-3">
         <h3 id="message-send-status" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{translateText('Status de envio')}</h3>
@@ -2912,7 +2948,7 @@ const ConversationLastMessagePreview: React.FC<{
   );
 };
 
-const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void; send: () => void; sending: boolean; pendingCount?: number; mentionCandidates: DirectoryUser[]; mediaDisabled?: boolean; degradedNotice?: string | null; onSendAudio: (audio: Blob, durationMs: number) => Promise<void>; onSelectImages: (files: File[]) => void; onSelectFiles: (files: File[]) => void; replyingTo: Message | null; cancelReply: () => void }> = ({ body, setBody, send, sending, pendingCount = 0, mentionCandidates, mediaDisabled = false, degradedNotice = null, onSendAudio, onSelectImages, onSelectFiles, replyingTo, cancelReply }) => {
+const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void; send: () => void; sending: boolean; pendingCount?: number; mentionCandidates: DirectoryUser[]; mediaDisabled?: boolean; degradedNotice?: string | null; onSendAudio: (audio: Blob, durationMs: number) => Promise<void>; onSelectImages: (files: File[]) => void; onSelectFiles: (files: File[]) => void; replyingTo: Message | null; cancelReply: () => void; currentUserUid?: string; groupId?: number | null; directId?: number | null }> = ({ body, setBody, send, sending, pendingCount = 0, mentionCandidates, mediaDisabled = false, degradedNotice = null, onSendAudio, onSelectImages, onSelectFiles, replyingTo, cancelReply, currentUserUid, groupId, directId }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -2935,7 +2971,7 @@ const MessageComposer: React.FC<{ body: string; setBody: (value: string) => void
   return <form data-chat-composer onSubmit={event => { event.preventDefault(); void send(); }} className="relative z-10 flex shrink-0 flex-col gap-2 border-t border-[#DCE3EB] bg-[#F1F4F7] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-4">
   {degradedNotice && <div role="status" className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"><AlertTriangle size={15} className="shrink-0 text-amber-600" /><span>{degradedNotice}</span></div>}
   {pendingCount > 0 && <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>{pendingCount === 1 ? translateText('1 mensagem aguardando conexão') : `${pendingCount} ${translateText('mensagens aguardando conexão')}`}</span><span className="font-medium text-amber-700">{translateText('Será enviada automaticamente')}</span></div>}
-  {replyingTo && <div className="flex items-center gap-2 rounded-xl border-l-2 border-[#FFAA00] bg-white px-3 py-2 shadow-sm"><span className="min-w-0 flex-1"><b className="block text-[10px] text-[#916B19]">{translateText('Respondendo a')} {replyingTo.authorName}</b><small className="block truncate text-xs text-slate-600">{replyingTo.body}</small></span><button type="button" onClick={cancelReply} aria-label={translateText('Cancelar resposta')} className="rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-[#F1F4F7]"><X size={16}/></button></div>}
+  {replyingTo && <div data-composer-reply className="flex items-stretch gap-2 overflow-hidden rounded-xl border border-[#DCE3EB] border-l-4 border-l-[#FFAA00] bg-white shadow-sm"><div className="min-w-0 flex-1"><QuotedReferenceContent quoted={replyingTo} currentUserUid={currentUserUid} groupId={groupId} directId={directId} authorPrefix={`${translateText('Respondendo a')} `} /></div><button type="button" onClick={cancelReply} aria-label={translateText('Cancelar resposta')} className="mr-1.5 my-auto inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-[#F1F4F7]"><X size={16}/></button></div>}
   <div data-chat-composer-pill className="flex min-h-12 w-full items-end gap-1 rounded-[24px] border border-[#D0D5DC] bg-white px-2 py-1 shadow-sm transition-colors focus-within:border-[#B8891F] focus-within:ring-2 focus-within:ring-amber-400/20">
     <EmojiPicker buttonClassName="!border-transparent !bg-transparent hover:!border-transparent hover:!bg-[#F1F4F7]" onSelect={emoji => setBody(`${body}${emoji}`.slice(0, 4000))}/>
     <input
@@ -2991,6 +3027,235 @@ const ContactAvatar: React.FC<{ name: string; avatarUrl?: string | null; size: '
   return <span className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#263548] font-semibold text-[#FFAA00] ${dimensions} ${size === 'profile' ? 'mx-auto' : ''}`}>
     {avatarUrl && !failed ? <img src={avatarUrl} alt="" className="absolute inset-0 h-full w-full object-cover" onError={() => setFailed(true)} /> : initials}
   </span>;
+};
+
+const isQuotedImageMessage = (message: Pick<Message, 'deletedAt' | 'retentionStatus' | 'imagePreviewUrl' | 'hasImage' | 'attachmentType' | 'body'>) => (
+  !message.deletedAt
+  && message.retentionStatus !== 'DELETED'
+  && (
+    Boolean(message.imagePreviewUrl)
+    || Boolean(message.hasImage)
+    || message.attachmentType === 'IMAGE'
+    || message.attachmentType === 'DRAWING'
+    || message.body === 'Imagem anexada'
+    || message.body === 'Print anexado'
+  )
+);
+
+const isQuotedAudioMessage = (message: Pick<Message, 'deletedAt' | 'retentionStatus' | 'audioPreviewUrl' | 'hasAudio' | 'body'>) => (
+  !message.deletedAt
+  && message.retentionStatus !== 'DELETED'
+  && (Boolean(message.hasAudio) || Boolean(message.audioPreviewUrl) || message.body === 'Mensagem de áudio')
+);
+
+const isQuotedFileMessage = (message: Pick<Message, 'deletedAt' | 'retentionStatus' | 'hasFile' | 'attachmentType'>) => (
+  !message.deletedAt
+  && message.retentionStatus !== 'DELETED'
+  && (Boolean(message.hasFile) || message.attachmentType === 'FILE')
+);
+
+const formatCompactDuration = (durationMs?: number | null) => {
+  if (!durationMs || durationMs <= 0) return '';
+  const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+};
+
+const formatCompactFileSize = (bytes?: number | null) => {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+};
+
+const getFileExtensionLabel = (fileName?: string | null) => {
+  if (!fileName) return '';
+  const dotIndex = fileName.lastIndexOf('.');
+  if (dotIndex <= 0 || dotIndex === fileName.length - 1) return '';
+  return fileName.slice(dotIndex + 1).trim().toUpperCase().slice(0, 6);
+};
+
+const QuotedImageThumbnail: React.FC<{
+  message: Message;
+  groupId?: number | null;
+  directId?: number | null;
+}> = ({ message, groupId, directId }) => {
+  const [fetchedUrl, setFetchedUrl] = useState('');
+  const [failed, setFailed] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 1000, h: 750 });
+  const previewUrl = message.imagePreviewUrl || fetchedUrl;
+  const canFetchRemote = !message.imagePreviewUrl && Boolean(message.hasImage) && (
+    (groupId !== undefined && groupId !== null)
+    || (directId !== undefined && directId !== null)
+  );
+
+  useEffect(() => {
+    setFailed(false);
+    if (message.imagePreviewUrl || !canFetchRemote) {
+      setFetchedUrl('');
+      return;
+    }
+    let active = true;
+    const load = groupId !== undefined && groupId !== null
+      ? () => api.getCommunicationGroupImage(groupId, message.id)
+      : () => api.getCommunicationDirectImage(directId!, message.id);
+
+    load()
+      .then((nextUrl) => {
+        if (!active) {
+          URL.revokeObjectURL(nextUrl);
+          return;
+        }
+        setFetchedUrl((prev) => {
+          if (prev && prev !== nextUrl) URL.revokeObjectURL(prev);
+          return nextUrl;
+        });
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [message.id, message.imagePreviewUrl, canFetchRemote, groupId, directId]);
+
+  useEffect(() => () => {
+    if (fetchedUrl) URL.revokeObjectURL(fetchedUrl);
+  }, [fetchedUrl]);
+
+  return (
+    <span
+      data-quote-media-tile
+      className="relative flex w-14 shrink-0 self-stretch items-center justify-center overflow-hidden border-l border-[#D8E0E8]/70 bg-[#E6ECF3]"
+    >
+      {previewUrl && !failed ? (
+        <>
+          <img
+            src={previewUrl}
+            alt=""
+            aria-hidden="true"
+            onLoad={(event) => {
+              const img = event.currentTarget;
+              if (img.naturalWidth && img.naturalHeight) {
+                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+              }
+            }}
+            onError={() => setFailed(true)}
+            className="h-full min-h-12 w-full object-cover transition-transform duration-200 group-hover/quote:scale-105"
+          />
+          <DrawingOverlaySvg
+            drawingData={message.drawingData}
+            aspectWidth={naturalSize.w}
+            aspectHeight={naturalSize.h}
+          />
+        </>
+      ) : (
+        <Camera size={16} className="text-slate-500 opacity-75" aria-hidden="true" />
+      )}
+    </span>
+  );
+};
+
+const QuotedReferenceContent: React.FC<{
+  quoted?: Message | null;
+  currentUserUid?: string;
+  groupId?: number | null;
+  directId?: number | null;
+  authorPrefix?: string;
+}> = ({ quoted, currentUserUid, groupId, directId, authorPrefix = '' }) => {
+  const isOwnQuoted = Boolean(quoted && currentUserUid && quoted.authorUid === currentUserUid);
+  const authorName = quoted
+    ? (isOwnQuoted ? translateText('Você') : quoted.authorName)
+    : translateText('Mensagem anterior');
+
+  const isDeleted = Boolean(quoted?.deletedAt);
+  const isExpired = Boolean(quoted && !isDeleted && quoted.retentionStatus === 'DELETED');
+  const isImage = Boolean(quoted && isQuotedImageMessage(quoted));
+  const isAudio = Boolean(quoted && isQuotedAudioMessage(quoted));
+  const isFile = Boolean(quoted && isQuotedFileMessage(quoted));
+  const customImageCaption = isImage && quoted?.body && quoted.body !== 'Imagem anexada' && quoted.body !== 'Print anexado'
+    ? quoted.body
+    : '';
+  const durationLabel = isAudio ? formatCompactDuration(quoted?.audioDurationMs) : '';
+  const fileName = isFile ? (quoted?.attachmentFileName || quoted?.body || translateText('Arquivo')) : '';
+  const fileExt = isFile ? getFileExtensionLabel(fileName) : '';
+  const fileSize = isFile ? formatCompactFileSize(quoted?.imageSizeBytes) : '';
+  const fileMeta = [fileExt, fileSize].filter(Boolean).join(' · ');
+
+  return (
+    <span className="flex w-full items-stretch justify-between gap-2">
+      <span className="min-w-0 flex-1 px-3 py-2">
+        <span data-message-quote-author data-composer-reply-author={authorPrefix ? 'true' : undefined} className="block truncate text-[11px] font-bold text-[#916B19]">
+          {authorPrefix ? `${authorPrefix}${authorName}` : authorName}
+        </span>
+        {!quoted ? (
+          <span className="mt-0.5 block truncate text-xs italic text-slate-500">
+            {translateText('Conteúdo fora do histórico carregado')}
+          </span>
+        ) : isDeleted ? (
+          <span className="mt-0.5 block truncate text-xs italic text-slate-500">
+            {translateText('Mensagem apagada')}
+          </span>
+        ) : isExpired ? (
+          <span className="mt-0.5 block truncate text-xs italic text-slate-500">
+            {translateText('Mídia removida após retenção')}
+          </span>
+        ) : isImage ? (
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-600">
+            <Camera size={13} className="shrink-0 opacity-80" aria-hidden="true" />
+            <span className="truncate">{customImageCaption || translateText('Foto')}</span>
+          </span>
+        ) : isAudio ? (
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-600">
+            <Mic size={13} className="shrink-0 opacity-80" aria-hidden="true" />
+            <span className="truncate tabular-nums">
+              {translateText('Áudio')}{durationLabel ? ` · ${durationLabel}` : ''}
+            </span>
+          </span>
+        ) : isFile ? (
+          <>
+            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-700">
+              <FileText size={13} className="shrink-0 text-[#916B19]" aria-hidden="true" />
+              <span className="truncate">{fileName}</span>
+            </span>
+            {fileMeta && (
+              <span className="mt-0.5 block truncate text-[10px] font-medium tabular-nums text-slate-500">
+                {fileMeta}
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="mt-0.5 line-clamp-2 break-words text-xs text-slate-600">
+            {quoted.body}
+          </span>
+        )}
+      </span>
+      {quoted && isImage && (
+        <QuotedImageThumbnail message={quoted} groupId={groupId} directId={directId} />
+      )}
+      {quoted && isFile && (
+        <span
+          data-quote-media-tile
+          aria-hidden="true"
+          className="flex w-13 shrink-0 self-stretch flex-col items-center justify-center gap-0.5 border-l border-[#D8E0E8]/70 bg-[#E6ECF3]/75 px-1 text-[#916B19]"
+        >
+          <FileText size={16} />
+          {fileExt && <span className="max-w-full truncate text-[9px] font-bold tracking-tight">{fileExt.slice(0, 4)}</span>}
+        </span>
+      )}
+      {quoted && isAudio && (
+        <span
+          data-quote-media-tile
+          aria-hidden="true"
+          className="flex w-13 shrink-0 self-stretch items-center justify-center border-l border-[#D8E0E8]/70 bg-[#E6ECF3]/75 text-[#916B19]"
+        >
+          <Mic size={16} />
+        </span>
+      )}
+    </span>
+  );
 };
 
 const PrivateAudioPlayer: React.FC<{ message: Message; load: () => Promise<string> }> = ({ message, load }) => {
