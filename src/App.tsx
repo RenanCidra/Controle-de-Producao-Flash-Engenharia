@@ -136,6 +136,8 @@ export default function App() {
   const [communicationsTransitionFading, setCommunicationsTransitionFading] = useState(false);
   const [systemEntryTransitionLoading, setSystemEntryTransitionLoading] = useState(false);
   const [systemEntryTransitionFading, setSystemEntryTransitionFading] = useState(false);
+  const [moduleTransitionLoading, setModuleTransitionLoading] = useState(false);
+  const [moduleTransitionFading, setModuleTransitionFading] = useState(false);
   const systemEntryStartedAtRef = useRef(0);
   const systemEntryTimerRef = useRef<number | null>(null);
   const transitionStartedAtRef = useRef(0);
@@ -144,6 +146,7 @@ export default function App() {
   const pendingDashboardStatsRef = useRef(false);
   const [transitionSlow, setTransitionSlow] = useState(false);
   const transitionSlowTimerRef = useRef<number | null>(null);
+  const moduleTransitionTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!currentUser) {
@@ -199,6 +202,19 @@ export default function App() {
     transitionSlowTimerRef.current = window.setTimeout(() => {
       setTransitionSlow(true);
     }, 3500);
+  };
+  const beginModuleTransition = () => {
+    if (moduleTransitionTimerRef.current !== null) window.clearTimeout(moduleTransitionTimerRef.current);
+    setModuleTransitionFading(false);
+    setModuleTransitionLoading(true);
+    const minimumVisibleMs = shouldReduceMotion ? 260 : 620;
+    moduleTransitionTimerRef.current = window.setTimeout(() => {
+      setModuleTransitionFading(true);
+      moduleTransitionTimerRef.current = window.setTimeout(() => {
+        setModuleTransitionLoading(false);
+        moduleTransitionTimerRef.current = null;
+      }, 260);
+    }, minimumVisibleMs);
   };
   const finishCommunicationsTransition = useCallback(() => {
     if (transitionSlowTimerRef.current !== null) {
@@ -551,6 +567,14 @@ export default function App() {
     if (activeTab === 'occurrences') return;
     loadTabData(activeTab);
   }, [activeTab, currentUser]);
+
+  useEffect(() => {
+    if (!currentUser || activeTab === 'home' || activeTab === 'communications') return;
+    beginModuleTransition();
+    return () => {
+      if (moduleTransitionTimerRef.current !== null) window.clearTimeout(moduleTransitionTimerRef.current);
+    };
+  }, [activeTab, currentUser?.uid]);
 
   useEffect(() => {
     if (!currentUser || !['dashboard', 'home'].includes(activeTab)) return;
@@ -937,6 +961,20 @@ export default function App() {
             }
           }}
         />
+      )}
+      {moduleTransitionLoading && !communicationsTransitionLoading && (
+        <div data-theme-loading="module" className={`fixed inset-0 z-[75] flex items-center justify-center bg-[#0C1118] px-4 py-8 text-white transition-opacity duration-300 ease-out ${moduleTransitionFading ? 'opacity-0' : 'opacity-100'}`} role="status" aria-live="polite" aria-label="Carregando módulo">
+          <div className="flex w-full max-w-md flex-col items-center justify-center text-center">
+            <motion.div initial={{ opacity: 0, scale: 0.88 }} animate={{ opacity: 1, scale: 1 }} className="relative flex h-24 w-24 items-center justify-center">
+              <motion.div className="absolute inset-0 rounded-full border-[3px] border-[#FFAA00]/20 border-t-[#FFAA00]" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={shouldReduceMotion ? undefined : { duration: 1.1, repeat: Infinity, ease: 'linear' }} />
+              <div className="flex h-14 w-14 items-center justify-center rounded-full border border-white/10 bg-[#161E28] shadow-[0_4px_24px_rgba(0,0,0,0.55)]"><img src="/assets/flash-symbol.png" alt="Flash Engenharia" className="h-8 w-8 object-contain" /></div>
+            </motion.div>
+            <p className="mt-5 text-xs font-semibold uppercase tracking-[0.2em] text-[#FFAA00]">Flash Engenharia</p>
+            <h2 className="mt-2 text-xl font-semibold">Abrindo módulo</h2>
+            <p className="mt-2 text-sm text-slate-300">Preparando {activeTab === 'dashboard' ? 'o Painel Geral' : activeTab === 'traceability' ? 'Pedidos e OPs' : activeTab === 'occurrences' ? 'a Gestão de ocorrências' : activeTab === 'collaborators' ? 'Colaboradores' : activeTab === 'pmp' ? 'o PMP · Mestre da Produção' : 'seu ambiente'}…</p>
+            <div className="mt-6 h-1.5 w-56 overflow-hidden rounded-full bg-white/10"><motion.div className="h-full w-2/5 rounded-full bg-gradient-to-r from-[#FFAA00] via-[#FFD15C] to-[#FFAA00]" animate={shouldReduceMotion ? { x: 0 } : { x: ['-110%', '250%'] }} transition={shouldReduceMotion ? { duration: 0 } : { duration: 1.15, repeat: Infinity, ease: 'easeInOut' }} /></div>
+          </div>
+        </div>
       )}
       {communicationsTransitionLoading && (
         <div data-theme-loading="transition" className={`fixed inset-0 z-[70] flex items-center justify-center bg-[#0C1118] px-4 py-8 text-white transition-opacity duration-300 ease-out ${communicationsTransitionFading ? 'opacity-0' : 'opacity-100'}`} role="status" aria-live="polite" aria-label={activeTab === 'communications' ? 'Carregando Central de Comunicações' : 'Retornando ao Sistema'}>
