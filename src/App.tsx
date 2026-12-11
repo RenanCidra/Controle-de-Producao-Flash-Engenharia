@@ -147,6 +147,7 @@ export default function App() {
   const [transitionSlow, setTransitionSlow] = useState(false);
   const transitionSlowTimerRef = useRef<number | null>(null);
   const moduleTransitionTimerRef = useRef<number | null>(null);
+  const previousModuleTabRef = useRef<ActiveTab | null>(null);
 
   useEffect(() => {
     if (!currentUser) {
@@ -569,7 +570,9 @@ export default function App() {
   }, [activeTab, currentUser]);
 
   useEffect(() => {
-    if (!currentUser || activeTab === 'home' || activeTab === 'communications') return;
+    const previousTab = previousModuleTabRef.current;
+    previousModuleTabRef.current = activeTab;
+    if (!currentUser || activeTab === 'communications' || (activeTab === 'home' && previousTab === null)) return;
     beginModuleTransition();
     return () => {
       if (moduleTransitionTimerRef.current !== null) window.clearTimeout(moduleTransitionTimerRef.current);
@@ -970,8 +973,8 @@ export default function App() {
               <div className="flex h-14 w-14 items-center justify-center rounded-full border border-white/10 bg-[#161E28] shadow-[0_4px_24px_rgba(0,0,0,0.55)]"><img src="/assets/flash-symbol.png" alt="Flash Engenharia" className="h-8 w-8 object-contain" /></div>
             </motion.div>
             <p className="mt-5 text-xs font-semibold uppercase tracking-[0.2em] text-[#FFAA00]">Flash Engenharia</p>
-            <h2 className="mt-2 text-xl font-semibold">Abrindo módulo</h2>
-            <p className="mt-2 text-sm text-slate-300">Preparando {activeTab === 'dashboard' ? 'o Painel Geral' : activeTab === 'traceability' ? 'Pedidos e OPs' : activeTab === 'occurrences' ? 'a Gestão de ocorrências' : activeTab === 'collaborators' ? 'Colaboradores' : activeTab === 'pmp' ? 'o PMP · Mestre da Produção' : 'seu ambiente'}…</p>
+            <h2 className="mt-2 text-xl font-semibold">{activeTab === 'home' ? 'Retornando ao painel' : 'Abrindo módulo'}</h2>
+            <p className="mt-2 text-sm text-slate-300">{activeTab === 'home' ? 'Preparando o painel inicial…' : `Preparando ${activeTab === 'dashboard' ? 'o Painel Geral' : activeTab === 'traceability' ? 'Pedidos e OPs' : activeTab === 'occurrences' ? 'a Gestão de ocorrências' : activeTab === 'collaborators' ? 'Colaboradores' : activeTab === 'pmp' ? 'o PMP · Mestre da Produção' : 'seu ambiente'}…`}</p>
             <div className="mt-6 h-1.5 w-56 overflow-hidden rounded-full bg-white/10"><motion.div className="h-full w-2/5 rounded-full bg-gradient-to-r from-[#FFAA00] via-[#FFD15C] to-[#FFAA00]" animate={shouldReduceMotion ? { x: 0 } : { x: ['-110%', '250%'] }} transition={shouldReduceMotion ? { duration: 0 } : { duration: 1.15, repeat: Infinity, ease: 'easeInOut' }} /></div>
           </div>
         </div>
