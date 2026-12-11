@@ -21,6 +21,28 @@ import { applyThemePreference, readUserPreferences, subscribeToUserPreferences }
 
 type NotificationCommunicationTarget = { kind: 'group' | 'direct'; conversationId: number; messageId?: number | null };
 
+const TAB_PATHS: Record<ActiveTab, string> = {
+  home: '/',
+  dashboard: '/painel-geral',
+  traceability: '/pedidos-e-ops',
+  occurrences: '/ocorrencias',
+  collaborators: '/colaboradores',
+  pmp: '/pmp',
+  communications: '/comunicacao',
+  'production-orders': '/ordens-de-producao',
+  'production-lines': '/linhas-de-producao',
+  quality: '/qualidade',
+  inventory: '/estoque',
+  integrations: '/integracoes',
+  settings: '/configuracoes',
+};
+
+function tabFromPath(pathname: string): ActiveTab {
+  const normalizedPath = pathname.replace(/\/$/, '') || '/';
+  const match = (Object.entries(TAB_PATHS) as [ActiveTab, string][]).find(([, path]) => path === normalizedPath);
+  return match?.[0] ?? 'home';
+}
+
 function parseNotificationDeepLink(rawUrl: string): { tab: ActiveTab; occurrenceId: number | null; communicationTarget?: NotificationCommunicationTarget | null } | null {
   try {
     const parsed = new URL(rawUrl, window.location.origin);
@@ -78,7 +100,7 @@ export default function App() {
     if (typeof window === 'undefined') return 'home';
     const reopenSettings = window.sessionStorage.getItem('flash-reopen-settings-after-language-change') === 'true';
     window.sessionStorage.removeItem('flash-reopen-settings-after-language-change');
-    return reopenSettings ? 'settings' : 'home';
+    return reopenSettings ? 'settings' : tabFromPath(window.location.pathname);
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -509,6 +531,20 @@ export default function App() {
       window.history.replaceState({}, '', window.location.pathname);
     }
   }, [currentUser, pendingDeepLink]);
+
+  useEffect(() => {
+    const handlePopState = () => setActiveTab(tabFromPath(window.location.pathname));
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const nextPath = TAB_PATHS[activeTab];
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ tab: activeTab }, '', `${nextPath}${window.location.search}`);
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!currentUser) return;
