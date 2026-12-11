@@ -407,8 +407,8 @@ export const OccurrencesView: React.FC<OccurrencesViewProps> = ({ initialNumeroO
   const nowMs = Date.now();
 
   return (
-    <div data-occurrences-workspace className="mx-auto max-w-[1520px] overflow-hidden rounded-xl border border-[#DCE3EB] bg-[#F8FAFC] text-[#263548] shadow-sm">
-      <header className="flex flex-col gap-3 border-b border-[#DCE3EB] bg-white px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+    <div data-occurrences-workspace className="mx-auto max-w-[1520px] overflow-hidden rounded-xl border border-[#243653] bg-[#0D1729] text-[#E7EEF8] shadow-[0_18px_45px_rgba(8,15,28,0.22)]">
+      <header className="flex flex-col gap-3 border-b border-[#243653] bg-[#111D32] px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div className="min-w-0">
           <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-800">Flash Engenharia · Produção</p>
           <h1 className="mt-1 text-xl font-bold tracking-tight text-[#263548]">{translateText('Gestão de ocorrências')}</h1>
@@ -418,7 +418,7 @@ export const OccurrencesView: React.FC<OccurrencesViewProps> = ({ initialNumeroO
         </div>
       </header>
 
-      <nav aria-label={translateText('Páginas de ocorrências')} className="flex gap-1 overflow-x-auto border-b border-[#DCE3EB] bg-white px-3 sm:px-5">
+      <nav aria-label={translateText('Páginas de ocorrências')} className="flex gap-1 overflow-x-auto border-b border-[#243653] bg-[#111D32] px-3 sm:px-5">
         {pages.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -448,7 +448,7 @@ export const OccurrencesView: React.FC<OccurrencesViewProps> = ({ initialNumeroO
         </div>
       )}
 
-      <main className="min-h-[540px] min-w-0 bg-[#F8FAFC] p-4 sm:p-5 lg:p-6">
+      <main className="min-h-[540px] min-w-0 bg-[#0D1729] p-4 sm:p-5 lg:p-6">
         {page === 'analysis' && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-end justify-between gap-3">
